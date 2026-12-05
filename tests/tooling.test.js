@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, access } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, access, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { resetLesson } from '../scripts/reset-lesson.js';
@@ -72,4 +72,53 @@ test('отсутствующий шаблон не оставляет части
   await assert.rejects(resetLesson(root,{confirmed:true}),{code:'ENOENT'});
   assert.equal(await readFile(resolve(root,'student/config.js'),'utf8'),'my numbers');
   assert.equal(await readFile(resolve(root,'student/rules.js'),'utf8'),'my rule');
+});
+
+// Мост игра ↔ расширение: свидетельства из игры попадают в .academy/progress.json, статус знает про расширение.
+import { applyEvidence, parseEvidence, readStatus, normalizeProgress } from '../scripts/lib/academy-bridge.js';
+test('свидетельства игры пишутся в раздел game, числа считаются, вложенные ключи создаются, чужие разделы целы', async t => {
+  const root=await mkdtemp(resolve(tmpdir(),'blockquest-bridge-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  await mkdir(resolve(root,'.academy'));
+  await writeFile(resolve(root,'.academy/progress.json'),JSON.stringify({schema:1,lessons:{'season-1/lesson-04':{steps:{'glow-recipe':{done:true}},hints:{}}},game:{}}));
+  assert.deepEqual(await applyEvidence(root,{lesson:'lesson-04',key:'entered',value:true}),{lesson:'lesson-04',key:'entered',value:true});
+  await applyEvidence(root,{lesson:'lesson-05',key:'charged',value:1,mode:'count'});
+  await applyEvidence(root,{lesson:'lesson-05',key:'charged',value:1,mode:'count'});
+  await applyEvidence(root,{lesson:'lesson-04',key:'phaseSeen.giant',value:true});
+  await applyEvidence(root,{lesson:'lesson-03',key:'weaponHits',value:7});
+  await applyEvidence(root,{lesson:'lesson-03',key:'weaponHits',value:3});
+  const saved=JSON.parse(await readFile(resolve(root,'.academy/progress.json'),'utf8'));
+  assert.equal(saved.lessons['season-1/lesson-04'].steps['glow-recipe'].done,true,'шаги расширения не тронуты');
+  assert.equal(saved.game['lesson-04'].entered,true);assert.equal(saved.game['lesson-05'].charged,2);
+  assert.equal(saved.game['lesson-04'].phaseSeen.giant,true);assert.equal(saved.game['lesson-03'].weaponHits,7,'без count берётся максимум');
+  assert.ok(saved.game['lesson-05'].updatedAt);
+  for(const bad of [null,{lesson:'x',key:'a',value:true},{lesson:'lesson-04',key:'../x',value:true},{lesson:'lesson-04',key:'a',value:{}},{lesson:'lesson-04',key:'a',value:true,mode:'zzz'}]) assert.throws(()=>parseEvidence(bad));
+  const fresh=await mkdtemp(resolve(tmpdir(),'blockquest-bridge-fresh-'));t.after(()=>rm(fresh,{recursive:true,force:true}));
+  await applyEvidence(fresh,{lesson:'lesson-05',key:'workshop',value:true});
+  assert.equal(JSON.parse(await readFile(resolve(fresh,'.academy/progress.json'),'utf8')).game['lesson-05'].workshop,true,'файл создаётся, если его нет');
+  assert.deepEqual(normalizeProgress('bad'),{schema:1,lessons:{},game:{}});
+  // Игра присылает несколько свидетельств за один кадр: ни одно не теряется.
+  const burst=await mkdtemp(resolve(tmpdir(),'blockquest-bridge-burst-'));t.after(()=>rm(burst,{recursive:true,force:true}));
+  await Promise.all([
+    applyEvidence(burst,{lesson:'lesson-05',key:'workshop',value:true}),
+    applyEvidence(burst,{lesson:'lesson-05',key:'charged',value:1,mode:'count'}),
+    applyEvidence(burst,{lesson:'lesson-05',key:'charged',value:1,mode:'count'}),
+    applyEvidence(burst,{lesson:'lesson-04',key:'entered',value:true}),
+    applyEvidence(burst,{lesson:'lesson-03',key:'weaponHits',value:1,mode:'count'}),
+  ]);
+  const all=JSON.parse(await readFile(resolve(burst,'.academy/progress.json'),'utf8')).game;
+  assert.deepEqual([all['lesson-05'].workshop,all['lesson-05'].charged,all['lesson-04'].entered,all['lesson-03'].weaponHits],[true,2,true,1]);
+});
+test('статус для игры: версия, урок и свежесть сессии расширения', async t => {
+  const root=await mkdtemp(resolve(tmpdir(),'blockquest-status-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  await mkdir(resolve(root,'.academy'));await mkdir(resolve(root,'teacher/lessons'),{recursive:true});
+  await writeFile(resolve(root,'academy.config.json'),JSON.stringify({schema:1,version:'0.6.0',repository:'a/b'}));
+  await writeFile(resolve(root,'teacher/lessons/current.md'),'Сейчас изучаем [урок 05 — Мастерская](lesson-05.md).');
+  const now=Date.parse('2026-11-14T10:00:00Z');
+  assert.deepEqual(await readStatus(root,now),{version:'0.6.0',lesson:5,extension:'absent',extensionVersion:null,extensionLesson:null,step:null});
+  await writeFile(resolve(root,'.academy/session.json'),JSON.stringify({schema:1,at:'2026-11-14T09:59:30Z',extension:'0.1.2',lesson:'season-1/lesson-05',step:'amulet-object'}));
+  await utimes(resolve(root,'.academy/session.json'),new Date(now-30*1000),new Date(now-30*1000)); // время файла — как у сердцебиения, а не сегодняшнее
+  const live=await readStatus(root,now);
+  assert.equal(live.extension,'connected');assert.equal(live.extensionVersion,'0.1.2');assert.equal(live.step,'amulet-object');
+  const stale=await readStatus(root,now+10*60*1000);
+  assert.equal(stale.extension,'absent',''+'старое сердцебиение — расширение закрыто');
 });

@@ -9,9 +9,15 @@ import * as studentForge from '../../../student/forge.js';
 import initialForgeSource from '../../../student/forge.js?raw';
 import * as studentForest from '../../../student/forest.js';
 import initialForestSource from '../../../student/forest.js?raw';
+import * as studentArtifact from '../../../student/artifact.js';
+import initialArtifactSource from '../../../student/artifact.js?raw';
 import currentLessonText from '../../../teacher/lessons/current.md?raw';
 import { aiPrompt, aiActivity } from './ui/ai-activity.js';
-import { createGame, startGame, togglePause, updateGame, applyConfig, applyRule, setGuardian, removeGuardian, setMonsters, removeMonsters, setForge, removeForge, selectWeapon, smithCelebrate, startForging, setForgeStatus, forgePending, setForest, removeForest, enterForest } from './engine/game.js';
+import { createGame, startGame, togglePause, updateGame, applyConfig, applyRule, setGuardian, removeGuardian, setMonsters, removeMonsters, setForge, removeForge, selectWeapon, smithCelebrate, startForging, setForgeStatus, forgePending, setForest, removeForest, enterForest, setArtifact, removeArtifact } from './engine/game.js';
+import { validateArtifact, evaluateArtifact, ARTIFACT_CARDS, SWARM_MAX, SWARM_DEFAULTS, COLOR_NAMES, findSlotLine } from './engine/artifact.js';
+import { artifactMissions, evaluateArtifactMission, freshArtifactEvidence } from './ui/artifact-missions.js';
+import { lessonFiveDocument, artifactExperiments } from './ui/lesson-05.js';
+import { report } from './engine/evidence.js';
 import { FOREST_DEFAULTS, FOREST_RECOMMENDED, LANTERN_ORDER, validateForest, evaluateForest, PHASE_LABEL, TREANT } from './engine/forest.js';
 import { forestMissions, evaluateForestMission, freshForestEvidence, forestState, FOREST_CARDS } from './ui/forest-missions.js';
 import { lessonFourDocument, forestExperiments } from './ui/lesson-04.js';
@@ -45,10 +51,11 @@ const learning = createLearningState(readSaved('blockquest.lesson1.v3') ?? migra
 const learning2 = createLearningState(readSaved('blockquest.lesson2.v1'));
 const learning3 = createLearningState(readSaved('blockquest.lesson3.v1'));
 const learning4 = createLearningState(readSaved('blockquest.lesson4.v1'));
+const learning5 = createLearningState(readSaved('blockquest.lesson5.v1'));
 const course = readCourse();
 let lessonId = course.lesson;
-const lessonMissions = () => lessonId === 4 ? forestMissions : lessonId === 3 ? forgeMissions : lessonId === 2 ? guardianMissions : missions;
-const lessonLearning = () => lessonId === 4 ? learning4 : lessonId === 3 ? learning3 : lessonId === 2 ? learning2 : learning;
+const lessonMissions = () => lessonId === 5 ? artifactMissions : lessonId === 4 ? forestMissions : lessonId === 3 ? forgeMissions : lessonId === 2 ? guardianMissions : missions;
+const lessonLearning = () => lessonId === 5 ? learning5 : lessonId === 4 ? learning4 : lessonId === 3 ? learning3 : lessonId === 2 ? learning2 : learning;
 let level = lessonLearning().level;
 let evidence = freshEvidence();
 let guardianEvidence = freshGuardianEvidence();
@@ -66,6 +73,13 @@ let forestCandidate = studentForest;
 let forestSource = initialForestSource;
 let forestResults = evaluateForest(studentForest, initialForestSource);
 let lastPhaseWarning = '';
+// Урок 05: файл мастерской, карточки роя и что ученик успел с роем после последнего сохранения.
+let artifactEvidence = freshArtifactEvidence();
+let artifactModule = studentArtifact;
+let artifactCandidate = studentArtifact;
+let artifactSource = initialArtifactSource;
+let artifactResults = evaluateArtifact(studentArtifact, initialArtifactSource);
+let lastAmuletWarning = '';
 let guardianModule = studentGuardian;
 // Последние загруженные файлы урока 02; в игру они попадают, только если типы значений верные.
 let guardianCandidate = studentGuardian;
@@ -86,12 +100,17 @@ function newGame(config, previous = null) {
   if (lessonId >= 3) {
     setForge(next, forgeModule);
     // В уроке 04 оружие уже в руке: до леса идти с пустыми руками незачем.
-    next.weaponsReceived = lessonId === 4 || (previous?.forgeSettings ? previous.weaponsReceived : learning3.received);
+    next.weaponsReceived = lessonId >= 4 || (previous?.forgeSettings ? previous.weaponsReceived : learning3.received);
     if (previous?.forgeSettings) next.weapon = previous.weapon;
   }
-  if (lessonId === 4) {
+  if (lessonId >= 4) {
     setForest(next, forestModule);
     if (previous?.area === 'forest') enterForest(next, { quiet: true });
+  }
+  if (lessonId === 5) {
+    // Рой уже забран из мастерской: после перезагрузки и новой попытки идти за ним снова не нужно.
+    setArtifact(next, artifactModule);
+    next.swarmReceived = Boolean(next.swarm) && (previous?.workshop ? previous.swarmReceived : learning5.received);
   }
   return next;
 }
@@ -120,7 +139,7 @@ app.innerHTML = `
         <section class="game-card" aria-label="BlockQuest: Кристальный остров">
           <div class="game-titlebar"><div class="game-title">${icon('crystal')}<strong>Кристальный остров</strong><span class="edition">BLOCKQUEST</span></div><div class="game-actions"><span id="game-state" class="state-tag">Готов к приключению</span><button class="icon-button" id="sound-btn" aria-label="Включить звук" aria-pressed="false">${icon('mute')}</button><button class="icon-button" id="pause-btn" aria-label="Пауза" disabled>${icon('pause')}</button><button class="icon-button" id="fullscreen-btn" aria-label="Развернуть игру">${icon('compass')}</button><button class="icon-button" id="restart-btn" aria-label="Начать экспедицию заново">${icon('reset')}</button></div></div>
           <div class="hud" aria-label="Показатели игры"><div class="health-stat"><span class="stat-label">${icon('heart')}ЗДОРОВЬЕ</span><div class="health-line"><div class="health-track"><span id="health-fill"></span></div><strong id="health-value">100<span>/100</span></strong></div></div><div class="hud-divider"></div><div class="crystal-stat"><span class="stat-label">${icon('crystal')}КРИСТАЛЛЫ</span><strong id="crystal-value">0 <span>/ 15</span></strong></div><div class="hud-divider"></div><div><span class="stat-label">${icon('flag')}ОЧКИ</span><strong id="score-value">0</strong></div><div class="hud-clock" id="timer">00:00</div></div>
-          <div class="canvas-wrap"><canvas id="game" tabindex="0" role="img" aria-label="Кристальный остров. Движение WASD или стрелками, пробел — импульс, Shift — рывок. Пауза — Escape."></canvas><div class="map-label"><span class="map-coordinate">ОСТРОВ 01 / 30 × 20</span><span class="map-name">CRYSTAL ISLAND</span></div><div id="reward-status" class="reward-status" role="status" hidden></div><div id="guardian-status" class="guardian-status" role="status" hidden></div><div id="weapon-status" class="weapon-status" role="status" hidden></div><div id="forest-status" class="forest-status" role="status" hidden></div><div class="compass-rose" aria-hidden="true">N<span>↑</span></div><div class="game-overlay" id="game-overlay"></div><div class="objective" id="objective">${icon('crystal')}Собери кристаллы и вернись к порталу</div><div class="ability-status"><span id="pulse-status">Пробел · импульс</span><span id="dash-status">Shift · рывок</span></div></div>
+          <div class="canvas-wrap"><canvas id="game" tabindex="0" role="img" aria-label="Кристальный остров. Движение WASD или стрелками, пробел — импульс, Shift — рывок. Пауза — Escape."></canvas><div class="map-label"><span class="map-coordinate">ОСТРОВ 01 / 30 × 20</span><span class="map-name">CRYSTAL ISLAND</span></div><div id="reward-status" class="reward-status" role="status" hidden></div><div id="guardian-status" class="guardian-status" role="status" hidden></div><div id="weapon-status" class="weapon-status" role="status" hidden></div><div id="forest-status" class="forest-status" role="status" hidden></div><div id="amulet-status" class="amulet-status" role="status" hidden></div><div class="compass-rose" aria-hidden="true">N<span>↑</span></div><div class="game-overlay" id="game-overlay"></div><div class="objective" id="objective">${icon('crystal')}Собери кристаллы и вернись к порталу</div><div class="ability-status"><span id="pulse-status">Пробел · импульс</span><span id="dash-status">Shift · рывок</span></div></div>
           <div class="controls"><span><kbd>W</kbd><span class="key-stack"><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span class="control-text">движение <small>или стрелки</small></span></span><span><kbd class="wide">Пробел</kbd> импульс</span><span><kbd>Shift</kbd> рывок</span><span class="weapon-control" id="weapon-control" hidden><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> оружие</span><span class="pause-control"><kbd>Esc</kbd> пауза</span></div>
         </section>
         <div id="developer-invite" class="developer-invite" hidden><div><strong>Готов изменить правила этого мира?</strong><p>Ты уже исследователь. Попробуй стать разработчиком.</p></div><button id="become-developer" class="primary-button">Стать разработчиком ${icon('arrow')}</button></div><div class="feedback-strip"><span class="feedback-icon">${icon('bolt')}</span><p><strong>Это твой мир. Меняй его.</strong><span>Сохрани свой файл в <code>student/</code> — игра сразу применит правку.</span></p><span class="live-pill"><i></i>LIVE</span></div>
@@ -139,7 +158,7 @@ app.innerHTML = `
     <footer><span class="footer-brand">BLOCKQUEST ACADEMY <span>·</span> Учимся создавать, играя.</span><span>Один остров. Твои правила. ${icon('crystal')}</span></footer>
   </main>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-  <dialog id="help-dialog"><button class="dialog-close icon-button" data-close-dialog aria-label="Закрыть">${icon('close')}</button><div class="eyebrow">ПУТЕВОДИТЕЛЬ ИССЛЕДОВАТЕЛЯ</div><h2>Добро пожаловать на остров</h2><p>Собери нужное количество кристаллов и вернись к каменному порталу у лагеря.</p><ul class="help-list"><li>${icon('compass')}<span><strong>WASD / стрелки</strong> — исследуй остров. Вода и деревья непроходимы.</span></li><li>${icon('bolt')}<span><strong>Пробел</strong> — оттолкни и оглуши слизней и жуков рядом.</span></li><li>${icon('arrow')}<span><strong>Shift</strong> — короткий рывок. Во время рывка ты защищён.</span></li><li>${icon('code')}<span><strong>1 / 2 / 3</strong> — меч, топор или молот из кузницы (урок 03).</span></li><li>${icon('compass')}<span><strong>Ворота на востоке</strong> — лес (урок 04): в свете фонарей Древень не нападает, выход — тропа на запад.</span></li><li>${icon('heart')}<span>Слизни и жуки наносят <strong>20 урона</strong>; жуки быстрее преследуют героя. Следующий удар — не раньше чем через 1,2 секунды.</span></li></ul><p>Нажми <strong>Esc</strong>, чтобы сделать паузу. При переходе в редактор игра приостановится сама.</p><button class="text-button" id="replay-intro">Повторить знакомство с островом ${icon('arrow')}</button><button class="primary-button" data-close-dialog>Всё понятно ${icon('check')}</button></dialog>
+  <dialog id="help-dialog"><button class="dialog-close icon-button" data-close-dialog aria-label="Закрыть">${icon('close')}</button><div class="eyebrow">ПУТЕВОДИТЕЛЬ ИССЛЕДОВАТЕЛЯ</div><h2>Добро пожаловать на остров</h2><p>Собери нужное количество кристаллов и вернись к каменному порталу у лагеря.</p><ul class="help-list"><li>${icon('compass')}<span><strong>WASD / стрелки</strong> — исследуй остров. Вода и деревья непроходимы.</span></li><li>${icon('bolt')}<span><strong>Пробел</strong> — оттолкни и оглуши слизней и жуков рядом.</span></li><li>${icon('arrow')}<span><strong>Shift</strong> — короткий рывок. Во время рывка ты защищён.</span></li><li>${icon('code')}<span><strong>1 / 2 / 3</strong> — меч, топор или молот из кузницы (урок 03).</span></li><li>${icon('compass')}<span><strong>Ворота на востоке</strong> — лес (урок 04): в свете фонарей Древень не нападает, выход — тропа на запад.</span></li><li>${icon('crystal')}<span><strong>Мастерская</strong> на поляне леса (урок 05): Древень в коре, оружие её не берёт. Рой светлячков жалит его и поджигает кору; кристаллы леса зовут новых светлячков.</span></li><li>${icon('heart')}<span>Слизни и жуки наносят <strong>20 урона</strong>; жуки быстрее преследуют героя. Следующий удар — не раньше чем через 1,2 секунды.</span></li></ul><p>Нажми <strong>Esc</strong>, чтобы сделать паузу. При переходе в редактор игра приостановится сама.</p><button class="text-button" id="replay-intro">Повторить знакомство с островом ${icon('arrow')}</button><button class="primary-button" data-close-dialog>Всё понятно ${icon('check')}</button></dialog>
 `;
 
 const canvas = document.querySelector('#game');
@@ -160,6 +179,7 @@ function saveProgress() {
     localStorage.setItem('blockquest.lesson2.v1', JSON.stringify(learning2));
     localStorage.setItem('blockquest.lesson3.v1', JSON.stringify(learning3));
     localStorage.setItem('blockquest.lesson4.v1', JSON.stringify(learning4));
+    localStorage.setItem('blockquest.lesson5.v1', JSON.stringify(learning5));
     localStorage.setItem('blockquest.course.v1', JSON.stringify(course));
   }
   catch { toast('Браузер не разрешил сохранение. Прогресс доступен до закрытия страницы.'); }
@@ -178,26 +198,27 @@ function updatePhase() {
   renderLessonChrome();
 }
 function renderLessonChrome() {
-  const stamps = { 1: ['ТВОЯ ПЕРВАЯ МИССИЯ', 'Hack the Game'], 2: ['МИССИЯ 02', 'Хранитель кристаллов'], 3: ['МИССИЯ 03', 'Кузница'], 4: ['МИССИЯ 04', 'Лес'] };
+  const stamps = { 1: ['ТВОЯ ПЕРВАЯ МИССИЯ', 'Hack the Game'], 2: ['МИССИЯ 02', 'Хранитель кристаллов'], 3: ['МИССИЯ 03', 'Кузница'], 4: ['МИССИЯ 04', 'Лес'], 5: ['МИССИЯ 05', 'Мастерская'] };
   $('#lesson-pill').textContent = `0${lessonId}`;
   $('#stamp-label').textContent = stamps[lessonId][0];
   $('#stamp-title').textContent = stamps[lessonId][1];
   document.querySelectorAll('[data-lesson]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.lesson) === lessonId)));
-  if (renderedDoc !== lessonId) { renderedDoc = lessonId; $('#lesson-view').innerHTML = lessonId === 4 ? lessonFourDocument(forestMissions, icon) : lessonId === 3 ? lessonThreeDocument(forgeMissions, icon) : lessonId === 2 ? lessonTwoDocument(guardianMissions, icon) : lessonOneDoc; }
+  if (renderedDoc !== lessonId) { renderedDoc = lessonId; $('#lesson-view').innerHTML = lessonId === 5 ? lessonFiveDocument(artifactMissions, icon) : lessonId === 4 ? lessonFourDocument(forestMissions, icon) : lessonId === 3 ? lessonThreeDocument(forgeMissions, icon) : lessonId === 2 ? lessonTwoDocument(guardianMissions, icon) : lessonOneDoc; }
 }
 function switchLesson(next) {
   if (next === lessonId || !LESSONS.includes(next)) return;
   lessonLearning().level = level;
   lessonId = next; course.lesson = next; level = lessonLearning().level;
   if (lessonId >= 2) { setGuardian(game, guardianModule); setMonsters(game, monstersModule); } else { removeGuardian(game); removeMonsters(game); }
-  if (lessonId >= 3) { setForge(game, forgeModule); game.weaponsReceived = lessonId === 4 || learning3.received; forgeEvidence = freshForgeEvidence(); } else removeForge(game);
-  if (lessonId === 4) { setForest(game, forestModule); forestEvidence = freshForestEvidence(); } else removeForest(game);
+  if (lessonId >= 3) { setForge(game, forgeModule); game.weaponsReceived = lessonId >= 4 || learning3.received; forgeEvidence = freshForgeEvidence(); } else removeForge(game);
+  if (lessonId >= 4) { setForest(game, forestModule); forestEvidence = freshForestEvidence(); } else removeForest(game);
+  if (lessonId === 5) { setArtifact(game, artifactModule); game.swarmReceived = Boolean(game.swarm) && learning5.received; artifactEvidence = freshArtifactEvidence(); } else removeArtifact(game);
   guardianEvidence = freshGuardianEvidence();
   checkLessonTypes();
   refreshOrders({ animate: false });
   saveProgress(); missionSignature = ''; renderLessonChrome(); trackLearning(); updateUI();
   $('.lesson-panel').scrollTop = 0;
-  toast(lessonId === 4 ? 'Ворота на восточном берегу открыты. За ними лес, фонари и Древень.' : lessonId === 3 ? 'На северном берегу открылась тропа к кузнице. Клавиши 1, 2, 3 — оружие.' : lessonId === 2 ? 'На острове появился Хранитель! Он ждёт в центре острова.' : 'Урок 01: числа и первое условие.');
+  toast(lessonId === 5 ? 'На поляне леса открылась мастерская, а Древень оброс корой: оружие её не берёт. Рой светлячков из student/artifact.js — твой ответ.' : lessonId === 4 ? 'Ворота на восточном берегу открыты. За ними лес, фонари и Древень.' : lessonId === 3 ? 'На северном берегу открылась тропа к кузнице. Клавиши 1, 2, 3 — оружие.' : lessonId === 2 ? 'На острове появился Хранитель! Он ждёт в центре острова.' : 'Урок 01: числа и первое условие.');
 }
 function openLab() {
   introReplay = false;
@@ -216,7 +237,7 @@ function renderMission() {
   $('#mission-content').setAttribute('aria-labelledby', `tab-${level}`);
   const count = lessonLearning().hints[level];
   const isRules = m.file === 'rules.js';
-  $('.panel-intro').innerHTML = m.file === 'forest.js' ? 'Шаги урока — в панели <strong>BlockQuest</strong> в VS Code. Файл: <strong>student/forest.js</strong>, функции пиши ниже строки «ФАЗЫ ДРЕВНЯ».' : m.file === 'forge.js' ? 'Открой <strong>student/forge.js</strong> в VS Code. Свои функции пиши ниже строки «ЗАКАЗЫ КУЗНЕЦА».' : m.file === 'guardian.js' ? 'Открой <strong>student/guardian.js</strong> в VS Code. Слева от = имя, справа значение.' : isRules ? 'Открой <strong>student/rules.js</strong> в VS Code. Своё условие пиши внутри готовой оболочки.' : 'Открой <strong>student/config.js</strong> в VS Code. Начни с одного числа.';
+  $('.panel-intro').innerHTML = m.file === 'artifact.js' ? 'Шаги урока — в панели <strong>BlockQuest</strong> в VS Code. Файл: <strong>student/artifact.js</strong>, объект и функции пиши ниже строки «АМУЛЕТ».' : m.file === 'forest.js' ? 'Шаги урока — в панели <strong>BlockQuest</strong> в VS Code. Файл: <strong>student/forest.js</strong>, функции пиши ниже строки «ФАЗЫ ДРЕВНЯ».' : m.file === 'forge.js' ? 'Открой <strong>student/forge.js</strong> в VS Code. Свои функции пиши ниже строки «ЗАКАЗЫ КУЗНЕЦА».' : m.file === 'guardian.js' ? 'Открой <strong>student/guardian.js</strong> в VS Code. Слева от = имя, справа значение.' : isRules ? 'Открой <strong>student/rules.js</strong> в VS Code. Своё условие пиши внутри готовой оболочки.' : 'Открой <strong>student/config.js</strong> в VS Code. Начни с одного числа.';
   const next = Object.keys(missions)[Object.keys(missions).indexOf(level) + 1];
   $('#mission-content').innerHTML = `
     <div class="mission-meta"><span class="mission-number">${m.label.toUpperCase()}</span><span>${m.tag}</span></div>
@@ -230,6 +251,7 @@ function renderMission() {
     ${lessonId === 2 ? guardianFight() : ''}
     ${lessonId === 3 ? forgeCards() : ''}
     ${lessonId === 4 ? forestCards() : ''}
+    ${lessonId === 5 ? artifactCards() : ''}
     ${saved.done ? '<p class="mission-history">Этот маршрут уже пройден. Можно продолжать эксперименты.</p>' : ''}
     ${state.tested || saved.done ? `<div class="reflection"><p>${m.check}</p><label class="mission-complete"><input type="checkbox" id="mission-complete" ${saved.understood ? 'checked' : ''}/><span class="checkbox-art">${icon('check')}</span><span>Проверил и могу объяснить</span></label><small>Это твоя самооценка. Объясни результат преподавателю.</small></div>` : ''}
     ${next && saved.done ? `<button id="next-mission" data-next="${next}" class="primary-button">Следующий маршрут ${icon('arrow')}</button>` : ''}
@@ -238,6 +260,7 @@ function renderMission() {
     ${lessonId === 2 && level === 'easy' && (learning2.progress.easy.done || state.tested) ? `<section class="experiment-card"><button id="toggle-experiment" aria-expanded="${learning2.experimentOpen}">${icon('bolt')}А что, если?.. ${learning2.experimentOpen ? '−' : '+'}</button>${learning2.experimentOpen ? guardianExperiments : ''}</section>` : ''}
     ${lessonId === 3 && level === 'easy' && (learning3.progress.easy.done || state.tested) ? `<section class="experiment-card"><button id="toggle-experiment" aria-expanded="${learning3.experimentOpen}">${icon('bolt')}А что, если?.. ${learning3.experimentOpen ? '−' : '+'}</button>${learning3.experimentOpen ? forgeExperiments : ''}</section>` : ''}
     ${lessonId === 4 && level === 'easy' && (learning4.progress.easy.done || state.tested) ? `<section class="experiment-card"><button id="toggle-experiment" aria-expanded="${learning4.experimentOpen}">${icon('bolt')}А что, если?.. ${learning4.experimentOpen ? '−' : '+'}</button>${learning4.experimentOpen ? forestExperiments : ''}</section>` : ''}
+    ${lessonId === 5 && level === 'easy' && (learning5.progress.easy.done || state.tested) ? `<section class="experiment-card"><button id="toggle-experiment" aria-expanded="${learning5.experimentOpen}">${icon('bolt')}А что, если?.. ${learning5.experimentOpen ? '−' : '+'}</button>${learning5.experimentOpen ? artifactExperiments : ''}</section>` : ''}
     ${lessonId === 1 && level === 'easy' && (learning.progress.easy.done || evaluateMission('easy',game.config,evidence,game.warnings).tested) ? `<section class="experiment-card"><button id="toggle-experiment" aria-expanded="${learning.experimentOpen}">${icon('bolt')}А что, если?.. ${learning.experimentOpen ? '−' : '+'}</button>${learning.experimentOpen ? '<p>Предскажи: что будет со скоростью 15? А 50? Измени число в VS Code, сравни управление и верни удобное значение.</p><p>Затем попробуй сделать слизней быстрее героя. Меняй одно число за раз. Все пять настроек показаны выше.</p>' : ''}</section>` : ''}
   `;
   $('#mission-count').textContent = `${Object.values(lessonLearning().progress).filter(p=>p.done).length} / 3`;
@@ -297,6 +320,33 @@ function treantCard() {
   const seen = forestEvidence.phases.length ? ` Фазы в бою: ${forestEvidence.phases.map(ph => `"${ph}"`).join(' → ')}.` : '';
   return `<p class="guardian-fight" role="status">${esc(fight + seen)}</p>`;
 }
+// Урок 05: объект роя, подпись, новичок, жало, огонь, предел и потеря — таблицы «вызов / ждём / получили».
+function swarmCard() {
+  const r = artifactResults.object, s = game.swarm, settings = game.artifactSettings;
+  const table = r.rows.length ? `<table class="trial-table"><thead><tr><th>Отделение</th><th>Ждём</th><th>Получили</th><th></th></tr></thead><tbody>${r.rows.map(row => `<tr class="${row.ok ? 'ok' : 'fail'}"><td>${esc(row.call)}</td><td>${esc(row.expected)}</td><td>${esc(row.got)}</td><td>${row.ok ? '✔' : '✘'}</td></tr>`).join('')}</tbody></table>` : '';
+  const state = !settings || !s ? '' : !game.swarmReceived ? ' Банка со светлячками стоит на верстаке мастерской: зайди в дверь, чтобы выпустить рой.' : ` С тобой: «${s.label}», светлячков ${s.item.count} из ${SWARM_MAX}.`;
+  return `<section class="order-card ${r.status === 'passed' ? 'passed' : ''}"><div class="eyebrow">РОЙ · ОБЪЕКТ</div><h4>Одна коробка, четыре отделения</h4><p>export const swarm = { name: "Светлячки", color: "gold", count: 2, power: 2 }; Отделение открывается через точку: swarm.count. Цвета: ${COLOR_NAMES.join(', ')}.</p>${table}<div class="mission-verification ${r.status === 'passed' ? 'verified' : ''}" role="status">${icon(r.status === 'passed' ? 'check' : 'bolt')}<span>${esc(r.message + state)}</span></div></section>`;
+}
+function artifactOrderCard(key) {
+  const order = ARTIFACT_CARDS[key], result = artifactResults[key], passed = result.status === 'passed';
+  const table = result.rows.length ? `<table class="trial-table"><thead><tr><th>Вызов</th><th>Ждём</th><th>Получили</th><th></th></tr></thead><tbody>${result.rows.map(row => `<tr class="${row.ok ? 'ok' : 'fail'}"><td>${esc(row.call)}</td><td>${esc(row.expected)}</td><td>${esc(row.got)}</td><td>${row.ok ? '✔' : '✘'}</td></tr>`).join('')}</tbody></table>` : '';
+  return `<section class="order-card ${passed ? 'passed' : ''}" data-order="${key}"><div class="eyebrow">ЗАКАЗ МАСТЕРСКОЙ · ${esc(order.item.toUpperCase())}</div><h4>${esc(order.title)}</h4><p>${esc(order.story)}</p><p>${esc(order.goal)}</p><code class="order-signature">export function ${order.fn}(${order.params}) { ... }</code>${table}${order.hints.map((hint, i) => `<details><summary>Подсказка ${i + 1}</summary><p class="order-hint">${esc(hint)}</p></details>`).join('')}<div class="mission-verification ${passed ? 'verified' : ''}" role="status">${icon(passed ? 'check' : 'bolt')}<span>${esc(result.message)}</span></div></section>`;
+}
+function capHelperCard() {
+  const helper = artifactResults.helper;
+  const status = helper ? `Помощник ${helper} вызывается внутри onCrystal.` : artifactResults.join.status === 'missing' ? 'Сначала напиши onCrystal.' : 'Жду свою функцию без export, вызванную внутри onCrystal: if (canJoin(swarm)) { ... }';
+  return `<section class="order-card ${helper ? 'passed' : ''}"><div class="eyebrow">ПОМОЩНИК ВНУТРИ</div><h4>Условие с именем</h4><p>function canJoin(swarm) { return swarm.count &lt; 5; } — отвечает да или нет, как isDanger. Внутри onCrystal: if (canJoin(swarm)) { swarm.count = swarm.count + 1; }</p><div class="mission-verification ${helper ? 'verified' : ''}" role="status">${icon(helper ? 'check' : 'bolt')}<span>${esc(status)}</span></div></section>`;
+}
+function swarmFight() {
+  const e = artifactEvidence, t = game.treant;
+  const parts = [e.workshop ? 'мастерская открыта' : 'в мастерской ещё не был', `светлячков позвано: ${e.joined}`, `укусов: ${e.stings}`, e.burned ? 'кора горела' : t?.bark ? 'кора цела' : ''].filter(Boolean);
+  return `<p class="guardian-fight" role="status">${esc(parts.join(' · '))}</p>`;
+}
+function artifactCards() {
+  if (level === 'easy') return swarmCard() + artifactOrderCard('describe');
+  if (level === 'normal') return swarmFight() + artifactOrderCard('join') + artifactOrderCard('sting');
+  return swarmFight() + artifactOrderCard('burn') + capHelperCard() + artifactOrderCard('cap') + artifactOrderCard('shake');
+}
 function forestCards() {
   const phase = orderCard('phase', FOREST_CARDS.phase, forestResults.phase);
   if (level === 'easy') return lanternCard();
@@ -305,6 +355,7 @@ function forestCards() {
 }
 // Итог экспедиции у портала подводит черту под уроком: что сделано на острове, кроме кристаллов.
 function expeditionSummary() {
+  if (lessonId === 5) return `Рой: ${game.swarmReceived ? 'с тобой' : 'в банке на верстаке'} · светлячков позвано: ${artifactEvidence.joined} · укусов: ${artifactEvidence.stings} · Древень: ${forestEvidence.defeated ? 'побеждён' : 'не побеждён'}`;
   if (lessonId === 4) return `Лес: ${forestEvidence.entered ? 'пройден' : 'ещё не открыт'} · Древень: ${forestEvidence.defeated ? 'побеждён' : forestEvidence.treantHits ? `${forestEvidence.treantHits} ${hitsWord(forestEvidence.treantHits)}` : 'не тронут'} · фазы: ${forestResults.phase.status === 'passed' ? 'сходятся' : 'пока нет'}`;
   if (lessonId === 3) return `Заказов кузнеца: ${game.rack.ordersDone ?? 0} из ${game.rack.ordersTotal ?? 4} · ${game.gateKey ? 'паук побеждён, ключ от ворот у тебя' : 'паук у ворот ещё ждёт'}${guardianEvidence.secret ? ' · секрет хранителя найден' : ''}`;
   if (lessonId === 2) return guardianEvidence.secret ? 'Секретный кристалл хранителя найден' : game.guardian?.defeated ? 'Хранитель побеждён — секрет остался' : 'Хранитель в центре острова не побеждён';
@@ -346,6 +397,7 @@ function refreshOrders({ animate = true } = {}) {
   for (const key of ['armor', 'spark', 'lightning']) rack[ORDERS[key].reward] = orderResults[key].status === 'passed';
   const failing = Object.keys(ORDER_CARDS).some(key => ['failed', 'error'].includes(orderResults[key].status));
   const after = { rack, lightning: orderResults.lightning.status === 'passed', says: smithSays(recipe), mood: failing || game.forgeWarnings.length ? 'sad' : 'idle' };
+  for (const key of ['armor', 'spark', 'lightning']) if (orderResults[key].status === 'passed') report('lesson-03', `orders.${key}`);
   // Пока кузнец перековывает, свежий итог откладывается до конца работы, а не показывается раньше времени.
   if (!animate) { if (game.forging) game.forging.after = after; else setForgeStatus(game, after); return; }
   // Сохранение файла — перековка: стойка, молния и вердикт по заказам появляются, когда кузнец закончит.
@@ -365,11 +417,13 @@ function rageCard() {
 }
 function lessonWarnings() {
   if (configError) return ['syntax'];
+  if (lessonId === 5) return [...game.forestWarnings, ...game.artifactWarnings];
   if (lessonId === 4) return [...game.forestWarnings];
   if (lessonId === 3) return [...game.forgeWarnings];
   return lessonId === 2 ? [...game.guardianWarnings, ...game.monsterWarnings] : [...game.warnings, ...(game.ruleWarning ? [game.ruleWarning] : [])];
 }
 function evaluate(key) {
+  if (lessonId === 5) return evaluateArtifactMission(key, artifactResults, artifactEvidence, lessonWarnings());
   if (lessonId === 4) return evaluateForestMission(key, forestState(forestResults), forestEvidence, lessonWarnings());
   if (lessonId === 3) return evaluateForgeMission(key, forgeState(forgeSource, orderResults), forgeEvidence, lessonWarnings());
   return lessonId === 2
@@ -382,13 +436,14 @@ function trackLearning() {
     const state = evaluate(key);
     if (state.tested && progress[key].understood && !progress[key].done) {
       progress[key].done = true; saveProgress();
-      if (key === level) toast(key !== 'challenge' ? 'Маршрут пройден. Теперь можно попробовать следующий.' : lessonId === 4 ? 'Маршрут пройден. Объясни соседу, что возвращает isDanger и почему у неё нет export.' : lessonId === 3 ? 'Маршрут пройден. Объясни соседу, что получает и что возвращает твоя функция.' : lessonId === 2 ? 'Маршрут пройден. Дай другу прочитать твой файл и предсказать бой.' : 'Маршрут пройден. Покажи свою способность и объясни правило.');
+      if (key === level) toast(key !== 'challenge' ? 'Маршрут пройден. Теперь можно попробовать следующий.' : lessonId === 5 ? 'Маршрут пройден. Объясни соседу, что лежит в отделениях роя и кто вызывает stingDamage.' : lessonId === 4 ? 'Маршрут пройден. Объясни соседу, что возвращает isDanger и почему у неё нет export.' : lessonId === 3 ? 'Маршрут пройден. Объясни соседу, что получает и что возвращает твоя функция.' : lessonId === 2 ? 'Маршрут пройден. Дай другу прочитать твой файл и предсказать бой.' : 'Маршрут пройден. Покажи свою способность и объясни правило.');
     }
   }
   const state = evaluate(level);
   const orderSignature = lessonId >= 3 ? Object.entries(orderResults).map(([key, result]) => [key, result?.status, result?.message, result?.rows?.map(row => row.got) ?? result]) : null;
-  const forestSignature = lessonId === 4 ? [forestResults.phase.status, forestResults.phase.message, forestResults.phase.rows.map(row => row.got), forestResults.says.status, forestResults.says.rows.map(row => row.got), forestResults.helper, forestResults.glow, game.forestSettings, game.forestWarnings, game.phaseWarning, game.area, game.treant?.phase, game.treant?.health, game.treant?.defeated, forestEvidence] : null;
-  const signature = JSON.stringify([lessonId,level,state,lessonLearning().hints,progress,lessonLearning().experimentOpen,extraOpen,game.ruleWarning,game.guardianWarnings,game.monsterWarnings,game.moodWarning,guardianEvidence,game.guardian?.health,game.guardian?.rage,orderSignature,forgeEvidence,game.weapon,game.weaponsReceived,game.forgeWarnings,game.dummyWarning,game.guardian?.maxHealth,game.rack,game.lightning,game.gateKey,forestSignature]);
+  const artifactSignature = lessonId === 5 ? [artifactResults.object.status, artifactResults.object.message, ...['describe', 'join', 'cap', 'sting', 'burn', 'shake'].map(k => [artifactResults[k].status, artifactResults[k].message, artifactResults[k].rows.map(row => row.got)]), artifactResults.helper, game.artifactSettings, game.artifactWarnings, game.swarmWarning, game.swarmReceived, game.swarm?.item, game.swarm?.label, game.treant?.bark, game.treant?.burning > 0, artifactEvidence] : null;
+  const forestSignature = lessonId >= 4 ? [forestResults.phase.status, forestResults.phase.message, forestResults.phase.rows.map(row => row.got), forestResults.says.status, forestResults.says.rows.map(row => row.got), forestResults.helper, forestResults.glow, game.forestSettings, game.forestWarnings, game.phaseWarning, game.area, game.treant?.phase, game.treant?.health, game.treant?.defeated, forestEvidence] : null;
+  const signature = JSON.stringify([lessonId,level,state,lessonLearning().hints,progress,lessonLearning().experimentOpen,extraOpen,game.ruleWarning,game.guardianWarnings,game.monsterWarnings,game.moodWarning,guardianEvidence,game.guardian?.health,game.guardian?.rage,orderSignature,forgeEvidence,game.weapon,game.weaponsReceived,game.forgeWarnings,game.dummyWarning,game.guardian?.maxHealth,game.rack,game.lightning,game.gateKey,forestSignature,artifactSignature]);
   if (signature !== missionSignature) { missionSignature = signature; renderMission(); }
 }
 function renderGuardianSource() {
@@ -431,11 +486,25 @@ function renderForestSource() {
   }));
   preview.append(applied);
 }
+function renderArtifactSource() {
+  const preview = $('#config-preview'); preview.replaceChildren();
+  const pre = document.createElement('pre'); pre.className = 'rule-source';
+  pre.textContent = stripComments(artifactSource).split('\n').map(line => line.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  preview.append(pre);
+  if (!game.artifactSettings) return;
+  const applied = document.createElement('div'); applied.className = 'applied-values';
+  const heading = document.createElement('strong'); heading.textContent = 'Игра получила';
+  applied.append(heading, ...Object.entries(game.artifactSettings).map(([key, value]) => {
+    const row = document.createElement('code'); row.textContent = `swarm.${key} = ${typeof value === 'string' ? `"${value}"` : value}`; return row;
+  }));
+  preview.append(applied);
+}
 function renderConfig() {
   const file = lessonMissions()[level].file;
   const isRules = file === 'rules.js';
   const keys = learning.experimentOpen ? Object.keys(game.config) : ['playerSpeed'];
-  if (file === 'forest.js') renderForestSource();
+  if (file === 'artifact.js') renderArtifactSource();
+  else if (file === 'forest.js') renderForestSource();
   else if (file === 'forge.js') renderForgeSource();
   else if (file === 'guardian.js') renderGuardianSource();
   else if (isRules) {
@@ -447,7 +516,7 @@ function renderConfig() {
     $('#config-preview').innerHTML = keys.map(name => `<div class="active-code"><span class="line-number">${Object.keys(game.config).indexOf(name)+1}</span><code><span class="code-purple">export const</span> <span class="config-name">${name}</span> <span class="code-operator">=</span> <span class="code-number">${game.config[name]}</span><span class="code-operator">;</span></code></div>`).join('');
   }
   // Ошибка бонуса ярости видна в лаборатории, но не отменяет зачёт основных маршрутов.
-  const extraWarning = !configError && (lessonId === 2 ? game.moodWarning : lessonId === 3 ? game.dummyWarning : lessonId === 4 ? game.phaseWarning : '');
+  const extraWarning = !configError && (lessonId === 2 ? game.moodWarning : lessonId === 3 ? game.dummyWarning : lessonId === 4 ? game.phaseWarning : lessonId === 5 ? [game.phaseWarning, game.swarmWarning].filter(Boolean).join(' ') : '');
   const warnings = extraWarning ? [...lessonWarnings(), extraWarning] : lessonWarnings();
   $('#config-status').textContent = configError ? 'Ошибка — показана последняя применённая версия' : warnings.length ? 'Проверь файл' : 'Применено в игре';
   $('#config-status').parentElement.classList.toggle('has-warning', !!warnings.length);
@@ -455,13 +524,13 @@ function renderConfig() {
   if (warnings.length && !configError) {
     const warning = document.createElement('div'); warning.id = 'config-warning'; warning.className = 'config-warning'; warning.setAttribute('role', 'alert');
     warning.textContent = warnings.join(' ');
-    if (file === 'guardian.js' || file === 'forge.js' || file === 'forest.js') $('#config-preview').before(warning); else $('.config-footnote').after(warning);
+    if (['guardian.js', 'forge.js', 'forest.js', 'artifact.js'].includes(file)) $('#config-preview').before(warning); else $('.config-footnote').after(warning);
   }
-  $('#config-preview').title = file === 'forest.js' ? Object.entries(FOREST_RECOMMENDED).map(([key, value]) => `${key}: рекомендуем ${value}`).join(' · ') : file === 'forge.js' ? Object.entries(FORGE_RECOMMENDED).map(([key, value]) => `${key}: рекомендуем ${value}`).join(' · ') : file === 'guardian.js' ? Object.entries(GUARDIAN_RECOMMENDED).map(([key, value]) => `${key}: рекомендуем ${value}`).join(' · ') : isRules ? 'Твоё применённое правило. Редактируй в VS Code, затем нажми ↻.' : keys.map(key=>`${key}: рекомендуем ${RECOMMENDED[key]}`).join(' · ');
+  $('#config-preview').title = file === 'artifact.js' ? `name: текст · color: ${COLOR_NAMES.join(', ')} · count: 0–${SWARM_MAX} · power: 0–20` : file === 'forest.js' ? Object.entries(FOREST_RECOMMENDED).map(([key, value]) => `${key}: рекомендуем ${value}`).join(' · ') : file === 'forge.js' ? Object.entries(FORGE_RECOMMENDED).map(([key, value]) => `${key}: рекомендуем ${value}`).join(' · ') : file === 'guardian.js' ? Object.entries(GUARDIAN_RECOMMENDED).map(([key, value]) => `${key}: рекомендуем ${value}`).join(' · ') : isRules ? 'Твоё применённое правило. Редактируй в VS Code, затем нажми ↻.' : keys.map(key=>`${key}: рекомендуем ${RECOMMENDED[key]}`).join(' · ');
 }
 
 function resetGame(playing = true) {
-  game = newGame(game.config, game); evidence = freshEvidence(); guardianEvidence = freshGuardianEvidence(); forgeEvidence = freshForgeEvidence(); forestEvidence = { ...freshForestEvidence(), entered: game.area === 'forest' }; clearInput();
+  game = newGame(game.config, game); evidence = freshEvidence(); guardianEvidence = freshGuardianEvidence(); forgeEvidence = freshForgeEvidence(); forestEvidence = { ...freshForestEvidence(), entered: game.area === 'forest' }; artifactEvidence = freshArtifactEvidence(); clearInput();
   refreshOrders({ animate: false });
   if (playing && !configError && learning.phase !== 'intro' && !introReplay) startGame(game);
   previousStatus = undefined; lastHud = ''; updateUI();
@@ -500,6 +569,11 @@ function updateUI() {
   const forestText = !inForest || !t ? '' : t.defeated ? `★ Древень побеждён · +${TREANT.reward} очков` : `♣ ${t.name} · ${t.health}/${t.maxHealth} · ${PHASE_LABEL[t.phase]} ("${t.phase}") · удары: ${t.hits}`;
   forestStatus.hidden = !forestText;
   if (forestStatus.textContent !== forestText) forestStatus.textContent = forestText;
+  // Урок 05: рой героя — подпись из describe(swarm), число светлячков, жало и кора Древня.
+  const amuletStatus = $('#amulet-status'), sw = game.swarm;
+  const amuletText = !sw || !game.swarmReceived ? '' : `✦ ${sw.label} · ${sw.item.count}/${SWARM_MAX}${sw.lastSting ? ` · жало ${sw.lastSting}` : ''}${t?.bark && inForest ? (t.burning > 0 ? ' · кора горит' : ' · кора цела') : ''}`;
+  amuletStatus.hidden = !amuletText;
+  if (amuletStatus.textContent !== amuletText) amuletStatus.textContent = amuletText;
   const guardianStatus = $('#guardian-status'), g = game.guardian && !inForest ? game.guardian : null;
   const guardianText = !g ? '' : game.secret?.taken ? `★ Секрет найден · +${game.guardianSettings.guardianReward} очков` : g.defeated ? `★ ${g.name} побеждён · забери секретный кристалл` : `♜ ${g.name} · ${g.health}/${g.maxHealth} · удары: ${g.hits}${g.rage ? ' · ЯРОСТЬ' : ''}`;
   guardianStatus.hidden = !g;
@@ -636,6 +710,7 @@ function step(input, dt) {
   for (const item of game.events.splice(0)) {
     const event = typeof item === 'string' ? item : item.type;
     audio.play(event === 'pulse' && item.weapon ? `pulse-${item.weapon}` : event);
+    reportEvidence(event, item);
     if (lessonId >= 3 && game.weaponsReceived && ['guardian-hit', 'monster-hit', 'dummy-hit', 'spider-hit', 'treant-hit'].includes(event)) forgeEvidence.weaponHits++;
     if (event === 'forest-enter') { forestEvidence.entered = true; toast('Ты в лесу. Древень гонится по всему лесу, но в круг фонаря не заходит: там можно отдышаться. Выход — тропа на запад.'); }
     if (event === 'forest-leave') toast('Ты вернулся на остров. Ворота в лес открыты.');
@@ -645,6 +720,21 @@ function step(input, dt) {
       toast(`Древень: "${item.from}" → "${item.to}" при здоровье ${item.health}. Твоя функция решила.`);
     }
     if (event === 'treant-defeated') { forestEvidence.defeated = true; toast(`Древень побеждён за ${item.hits} ${hitsWord(item.hits)}! Лес посветлел. Через 20 секунд он вернётся.`); }
+    if (event === 'lantern-safe') forestEvidence.lanternSafe = true;
+    // Урок 05: мастерская, рой и кора Древня.
+    if (event === 'workshop-enter') { artifactEvidence.workshop = true; if (!item.swarm) toast('Банка на верстаке пуста. Напиши объект swarm в student/artifact.js и сохрани: светлячки появятся в банке.'); }
+    if (event === 'swarm-received') { learning5.received = true; saveProgress(); toast(`${item.name} с тобой: ${item.count} светлячков кружат вокруг героя. Кристаллы леса зовут новых, рой жалит Древня, когда он рядом.`); }
+    if (event === 'swarm-join') {
+      if (item.changed) artifactEvidence.joined++;
+      if (item.missing) toast('Кристалл собран, но рой не растёт: напиши onCrystal(swarm) в student/artifact.js.');
+      if (item.failed) toast('onCrystal не сработала: подсказка в лаборатории.');
+    }
+    if (event === 'swarm-full' && !item.byGame) artifactEvidence.full = true;
+    if (event === 'swarm-idle' && !artifactEvidence.idleToast) { artifactEvidence.idleToast = true; toast('Рой кружит над Древнем, но не жалит: напиши stingDamage(swarm) в student/artifact.js.'); }
+    if (event === 'sting') artifactEvidence.stings++;
+    if (event === 'bark-burn') { artifactEvidence.burned = true; toast(`Кора горит: ${item.count} светлячков подожгли Древня. Бей оружием, пока огонь не погас!`); }
+    if (event === 'treant-bark' && !artifactEvidence.barkToast) { artifactEvidence.barkToast = true; toast('Древень в коре: оружие её не берёт. Нужен рой светлячков из мастерской — он жалит и поджигает кору.'); }
+    if (event === 'swarm-shake' && item.lost > 0) toast(`Древень стряхнул ${item.lost === 1 ? 'светлячка' : 'светлячков'}: осталось ${item.count}.`);
     if (event === 'spider-defeated') toast(`Паук у ворот побеждён за ${item.hits} ${hitsWord(item.hits)}!`);
     if (event === 'gate-key') toast('Ключ от ворот у тебя. Ворота в лес откроются в уроке 04.');
     if (event === 'webbed') toast('Паутина замедляет. Shift — вырваться.');
@@ -685,7 +775,32 @@ function step(input, dt) {
     if (event === 'portal') toast('Древний портал заряжен! Вернись в лагерь слева.');
   }
   if (game.phaseWarning !== lastPhaseWarning) { lastPhaseWarning = game.phaseWarning; if (lastPhaseWarning) toast('Древень не понял ответ treantPhase: подсказка в лаборатории.'); }
+  if (game.swarmWarning !== lastAmuletWarning) { lastAmuletWarning = game.swarmWarning; if (lastAmuletWarning) toast('Рой не понял функцию: подсказка в лаборатории.'); }
   trackLearning(); updateUI();
+}
+// Свидетельства для панели BlockQuest в VS Code: dev-сервер записывает их в .academy/progress.json, и шаг «в игре» закрывается сам.
+function reportEvidence(event, item) {
+  if (event === 'collect') report('lesson-01', 'collected', 1, 'count');
+  if (event === 'shield' || event === 'heal') report('lesson-01', event);
+  if (event === 'won') report('lesson-01', 'won');
+  if (event === 'guardian-hit') report('lesson-02', 'guardianHits', 1, 'count');
+  if (event === 'guardian-defeated') report('lesson-02', 'guardianDefeated');
+  if (event === 'secret') report('lesson-02', 'secret');
+  if (event === 'guardian-rage') report('lesson-02', 'rage');
+  if (event === 'weapons-received') report('lesson-03', 'received');
+  if (game.weaponsReceived && ['guardian-hit', 'monster-hit', 'dummy-hit', 'spider-hit', 'treant-hit'].includes(event)) report('lesson-03', 'weaponHits', 1, 'count');
+  if (event === 'dummy-hit') report('lesson-03', 'dummyHits', 1, 'count');
+  if (event === 'spider-defeated') report('lesson-03', 'spider');
+  if (event === 'forest-enter') report('lesson-04', 'entered');
+  if (event === 'treant-hit') report('lesson-04', 'treantHits', 1, 'count');
+  if (event === 'treant-phase') report('lesson-04', `phaseSeen.${item.to}`);
+  if (event === 'lantern-safe') report('lesson-04', 'lanternSafe');
+  if (event === 'treant-defeated') { report('lesson-04', 'treantDefeated'); if (lessonId === 5 && game.swarmReceived) report('lesson-05', 'treantDefeated'); }
+  if (event === 'workshop-enter') report('lesson-05', 'workshop');
+  if (event === 'swarm-join' && item.changed) report('lesson-05', 'joined', 1, 'count');
+  if (event === 'sting') report('lesson-05', 'stings', 1, 'count');
+  if (event === 'bark-burn') report('lesson-05', 'burned');
+  if (event === 'swarm-full' && !item.byGame) report('lesson-05', 'full');
 }
 let lastTime = 0;
 function frame(now) {
@@ -711,13 +826,14 @@ function checkLessonTypes() {
     { file: 'student/guardian.js', errors: validateGuardian(guardianCandidate).errors, source: guardianSource, defaults: GUARDIAN_DEFAULTS },
     { file: 'student/monsters.js', errors: validateMonsters(monstersCandidate).errors, source: monstersSource, defaults: MONSTER_DEFAULTS },
     ...(lessonId >= 3 ? [{ file: 'student/forge.js', errors: validateForge(forgeCandidate).errors, source: forgeSource, defaults: FORGE_DEFAULTS }] : []),
-    ...(lessonId === 4 ? [{ file: 'student/forest.js', errors: validateForest(forestCandidate).errors, source: forestSource, defaults: FOREST_DEFAULTS }] : []),
+    ...(lessonId >= 4 ? [{ file: 'student/forest.js', errors: validateForest(forestCandidate).errors, source: forestSource, defaults: FOREST_DEFAULTS }] : []),
+    ...(lessonId === 5 ? [{ file: 'student/artifact.js', errors: validateArtifact(artifactCandidate).errors, source: artifactSource, defaults: SWARM_DEFAULTS, lineOf: findSlotLine, example: key => key === 'swarm' ? 'export const swarm = { name: "Светлячки", color: "gold", count: 2, power: 2 };' : `${key}: ${literal(SWARM_DEFAULTS[key])},` }] : []),
   ].filter(check => check.errors.length) : [];
   for (const file of [...typeErrorFiles]) if (!checks.some(check => check.file === file)) { typeErrorFiles.delete(file); clearFileError(file); }
-  checks.forEach(({ file, errors, source, defaults }, i) => {
+  checks.forEach(({ file, errors, source, defaults, lineOf, example }, i) => {
     typeErrorFiles.add(file);
     const key = errors[0].key;
-    if (i === 0) showTypeError(file, errors, findLine(source, key), `export const ${key} = ${literal(defaults[key])};`);
+    if (i === 0) showTypeError(file, errors, (lineOf ?? findLine)(source, key), example ? example(key) : `export const ${key} = ${literal(defaults[key])};`);
     else window.dispatchEvent(new CustomEvent('blockquest:config-error', { detail: { file } }));
   });
   return new Set(checks.map(check => check.file));
@@ -819,7 +935,7 @@ if (import.meta.hot) {
     forestCandidate = next; typeErrorFiles.delete('student/forest.js'); clearFileError('student/forest.js');
     if (!checkLessonTypes().has('student/forest.js')) {
       forestModule = next; forestResults = evaluateForest(forestModule, forestSource);
-      if (lessonId === 4) {
+      if (lessonId >= 4) {
         setForest(game, next); forestEvidence = { ...freshForestEvidence(), entered: game.area === 'forest' };
         const s = game.forestSettings, phase = forestResults.phase;
         toast(game.forestWarnings.length ? 'Проверь student/forest.js: подсказка в лаборатории.' : phase.status === 'passed' ? `Фонари ${s.lanternSmall} · ${s.lanternMedium} · ${s.lanternBig}. Фазы сходятся: ударь Древня и смотри.` : phase.status === 'missing' ? `Фонари ${s.lanternSmall} · ${s.lanternMedium} · ${s.lanternBig}. Древень ждёт функцию treantPhase.` : `Фонари перезажжены. Таблица фаз: ${phase.message}`);
@@ -831,6 +947,27 @@ if (import.meta.hot) {
     if (source) forestSource = source.default;
     if (typeErrorFiles.has('student/forest.js')) checkLessonTypes();
     forestResults = evaluateForest(forestModule, forestSource);
+    missionSignature = ''; trackLearning(); renderConfig();
+  });
+  // Урок 05: сохранение мастерской пересобирает рой по объекту ученика; карточки пересчитываются.
+  import.meta.hot.accept('../../../student/artifact.js', next => {
+    if (!next) { reportRuntimeError('student/artifact.js'); return; }
+    artifactCandidate = next; typeErrorFiles.delete('student/artifact.js'); clearFileError('student/artifact.js');
+    if (!checkLessonTypes().has('student/artifact.js')) {
+      artifactModule = next; artifactResults = evaluateArtifact(artifactModule, artifactSource);
+      if (lessonId === 5) {
+        const received = game.swarmReceived;
+        setArtifact(game, next); game.swarmReceived = received && Boolean(game.swarm);
+        const r = artifactResults;
+        toast(game.artifactWarnings.length ? 'Проверь student/artifact.js: подсказка в лаборатории.' : r.object.status === 'missing' ? 'Файл сохранён. Игра ждёт объект swarm: банка в мастерской пока пуста.' : r.object.status !== 'passed' ? `Рой: ${r.object.message}` : game.swarmReceived ? `Рой пересобран: «${game.swarm.label}», светлячков ${game.swarm.item.count}.` : `${game.swarm.item.name} ждут в банке на верстаке мастерской. Зайди за ними.`);
+      } else toast('Мастерская сохранена. Открой «Урок 05» в лаборатории, чтобы зайти в неё.');
+    }
+    clearInput(); missionSignature = ''; renderConfig(); trackLearning(); updateUI();
+  });
+  import.meta.hot.accept('../../../student/artifact.js?raw', source => {
+    if (source) artifactSource = source.default;
+    if (typeErrorFiles.has('student/artifact.js')) checkLessonTypes();
+    artifactResults = evaluateArtifact(artifactModule, artifactSource);
     missionSignature = ''; trackLearning(); renderConfig();
   });
 }
@@ -850,6 +987,9 @@ if (import.meta.env.DEV && new URLSearchParams(location.search).has('test')) {
     get learning4() { return learning4; },
     get forestEvidence() { return forestEvidence; },
     get forestResults() { return forestResults; },
+    get learning5() { return learning5; },
+    get artifactEvidence() { return artifactEvidence; },
+    get artifactResults() { return artifactResults; },
     switchLesson,
   };
 }

@@ -1,6 +1,8 @@
 import { WIDTH, HEIGHT, TILE, COLS, ROWS, tileAt, obstacles, portal, FORGE_SITE, isForgeOpen, currentArea, setArea, activeObstacles } from '../world/island.js';
 import { FOREST_SIGN } from '../world/forest.js';
 import { PHASE_STATS, PHASE_LABEL } from './forest.js';
+import { colorOf, STING_RANGE } from './artifact.js';
+import { attackPose } from './attack.js';
 
 const hash = (x, y) => { const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return n - Math.floor(n); };
 const rect = (ctx, color, x, y, w, h) => { ctx.fillStyle = color; ctx.fillRect(Math.round(x), Math.round(y), w, h); };
@@ -134,6 +136,12 @@ function drawPlayer(ctx, p, time, dash, weapon = null, swing = 0) {
   }
 }
 
+// Слизень плюхнулся о героя: короткое сплющивание вместо прыжка за кадр.
+function squashed(ctx, m, draw) {
+  const k = (m.squash ?? 0) / 0.3;
+  if (k <= 0) return draw();
+  ctx.save(); ctx.translate(m.x, m.y); ctx.scale(1 + k * 0.3, 1 - k * 0.25); ctx.translate(-m.x, -m.y); draw(); ctx.restore();
+}
 function slime(ctx, m, time) {
   const { x, y } = m;
   const bounce = Math.sin(time * 5 + m.phase) * 2;
@@ -194,30 +202,34 @@ const GUARDIAN_PALETTES = {
 };
 
 // Хранитель — каменный страж с золотым кристаллом. Размер ученика масштабирует весь спрайт.
+// Замах: подпрыгивает и поднимает кулаки над головой, кристалл разгорается; удар — плюхается и сплющивается.
 function guardian(ctx, g, time) {
-  const bounce = Math.sin(time * 3 + g.phase) * 1.5;
-  shadow(ctx, g.x, g.y + 2, 16 * g.size, 5 * g.size);
+  const pose = attackPose(g);
+  const hop = pose.phase === 'windup' ? pose.lift * 9 : 0, squash = pose.phase === 'strike' ? 1 : pose.rest;
+  const bounce = (pose.phase ? 0 : Math.sin(time * 3 + g.phase) * 1.5) + hop;
+  shadow(ctx, g.x, g.y + 2, 16 * g.size * (1 - hop / 30), 5 * g.size);
   ctx.save();
-  ctx.translate(Math.round(g.x), Math.round(g.y)); ctx.scale(g.size, g.size);
+  ctx.translate(Math.round(g.x), Math.round(g.y)); ctx.scale(g.size * (1 + squash * 0.12), g.size * (1 - squash * 0.12));
   if (g.rage && !g.stun) {
-    const aura = ctx.createRadialGradient(g.x, g.y - 22 * g.size, 2, g.x, g.y - 22 * g.size, 40 * g.size);
+    const aura = ctx.createRadialGradient(0, -22, 2, 0, -22, 40);
     aura.addColorStop(0, `rgba(255,90,70,${0.28 + Math.sin(time * 9) * 0.08})`); aura.addColorStop(1, 'rgba(255,90,70,0)');
-    ctx.fillStyle = aura; ctx.fillRect(g.x - 40 * g.size, g.y - 62 * g.size, 80 * g.size, 80 * g.size);
+    ctx.fillStyle = aura; ctx.fillRect(-40, -62, 80, 80);
   }
   const palette = GUARDIAN_PALETTES[g.color] || GUARDIAN_PALETTES.stone;
   const stone = g.stun ? '#6f7a7e' : g.rage ? '#7a4652' : palette[0], light = g.stun ? '#a3adae' : g.rage ? '#b0646c' : palette[1], dark = g.rage ? '#4a2a33' : palette[2];
-  const sway = Math.sin(time * 4) * 2;
+  const sway = pose.phase ? 0 : Math.sin(time * 4) * 2, arm = -pose.lift * 16 + squash * 5;
   rect(ctx, dark, -10, -9, 8, 10); rect(ctx, dark, 3, -9, 8, 10);
   rect(ctx, stone, -14, -30 - bounce, 28, 22);
   rect(ctx, light, -12, -32 - bounce, 24, 6);
-  rect(ctx, stone, -21, -28 - bounce + sway, 7, 15); rect(ctx, stone, 14, -28 - bounce - sway, 7, 15);
-  rect(ctx, light, -21, -28 - bounce + sway, 7, 3); rect(ctx, light, 14, -28 - bounce - sway, 7, 3);
+  rect(ctx, stone, -21, -28 - bounce + sway + arm, 7, 15); rect(ctx, stone, 14, -28 - bounce - sway + arm, 7, 15);
+  rect(ctx, light, -21, -28 - bounce + sway + arm, 7, 3); rect(ctx, light, 14, -28 - bounce - sway + arm, 7, 3);
   rect(ctx, stone, -9, -44 - bounce, 18, 13);
   rect(ctx, light, -9, -46 - bounce, 18, 4);
-  const eyes = g.stun ? '#c9d2cd' : g.rage ? '#ff4a3d' : g.chasing ? '#ffa071' : '#ffe9a8';
+  const charging = pose.phase === 'windup' && Math.floor(time * 14) % 2 === 0;
+  const eyes = g.stun ? '#c9d2cd' : charging ? '#ffffff' : g.rage ? '#ff4a3d' : g.chasing ? '#ffa071' : '#ffe9a8';
   rect(ctx, eyes, -6, -39 - bounce, 4, 3); rect(ctx, eyes, 3, -39 - bounce, 4, 3);
   ctx.beginPath(); ctx.moveTo(0, -27 - bounce); ctx.lineTo(5, -21 - bounce); ctx.lineTo(0, -14 - bounce); ctx.lineTo(-5, -21 - bounce); ctx.closePath();
-  ctx.fillStyle = g.stun ? '#d6d0b0' : '#ffd36e'; ctx.fill();
+  ctx.fillStyle = g.stun ? '#d6d0b0' : pose.lift > 0.5 ? '#fff3b0' : '#ffd36e'; ctx.fill();
   rect(ctx, '#fff6cf', -1, -24 - bounce, 2, 4);
   if (g.flash > 0) { ctx.globalAlpha = g.flash * 3; rect(ctx, '#fff3d6', -21, -46 - bounce, 42, 47); ctx.globalAlpha = 1; }
   if (g.stun) { const sx = Math.cos(time * 5) * 12; rect(ctx, '#f6e2a3', sx - 2, -54, 5, 3); rect(ctx, '#f6e2a3', -sx - 2, -51, 5, 3); }
@@ -399,25 +411,33 @@ function drawSign(ctx) {
   rect(ctx, '#6b4a35', x - 2, y - 24, 4, 24); rect(ctx, '#a07a4a', x - 24, y - 34, 48, 13); rect(ctx, '#c49a62', x - 22, y - 32, 44, 2);
   ctx.fillStyle = '#2b2620'; ctx.font = 'bold 9px monospace'; ctx.textAlign = 'center'; ctx.fillText('КУЗНИЦА ↑', x, y - 24);
 }
-// Паук у ворот: тёмное тело с красной меткой, восемь лап, четыре горящих глаза. В рывке вытягивается.
+// Паук у ворот: тёмное тело с красной меткой, восемь лап, четыре горящих глаза.
+// Перед рывком приседает и вспыхивает глазами; перед укусом встаёт на дыбы, поднимая передние лапы и раскрыв клыки.
 function drawSpider(ctx, s, time) {
-  const x = Math.round(s.x), y = Math.round(s.y), moving = s.chasing || s.lunge > 0;
+  const pose = attackPose(s), f = s.facing;
+  const crouch = s.crouch > 0, rear = pose.phase === 'windup' ? pose.lift : 0, bite = pose.phase === 'strike' ? 1 - pose.k : 0;
+  const x = Math.round(s.x), y = Math.round(s.y), moving = s.chasing || s.lunge > 0 || pose.phase === 'recover';
   shadow(ctx, x, y + 2, 17, 5);
-  ctx.save(); ctx.translate(x, y); ctx.scale(s.lunge > 0 ? 1.25 : 1, s.lunge > 0 ? 0.9 : 1);
+  ctx.save(); ctx.translate(x + f * bite * 9, y);
+  if (s.lunge > 0) ctx.scale(1.25, 0.9); else if (crouch) ctx.scale(1.18, 0.78);
+  ctx.rotate(-f * rear * 0.22);
   ctx.strokeStyle = s.stun ? '#6b6378' : '#2e2438'; ctx.lineWidth = 2; ctx.lineCap = 'round';
   for (const side of [-1, 1]) for (let i = 0; i < 4; i++) {
     const wiggle = Math.sin(time * (moving ? 14 : 3) + i * 1.3 + side) * (moving ? 3 : 1);
+    const front = side === f && i < 2 ? rear : 0;
     ctx.beginPath(); ctx.moveTo(side * 7, -12 + i * 2);
-    ctx.lineTo(side * (17 + i), -22 + i * 5 + wiggle); ctx.lineTo(side * (24 - i * 2), -1 + i * 2 + wiggle * 0.4); ctx.stroke();
+    ctx.lineTo(side * (17 + i + front * 4), -22 + i * 5 + wiggle - front * 12); ctx.lineTo(side * (24 - i * 2 + front * 6), -1 + i * 2 + wiggle * 0.4 - front * 20); ctx.stroke();
   }
   const dark = s.stun ? '#5a5366' : '#2e2438', mid = s.stun ? '#7d7589' : '#3a2c48', light = s.stun ? '#9a92a6' : '#52407a';
   rect(ctx, dark, -13, -24, 26, 17); rect(ctx, mid, -11, -23, 22, 13); rect(ctx, light, -8, -22, 16, 5);
   rect(ctx, '#c9452f', -3, -20, 6, 9); rect(ctx, '#ff6b5a', -1, -19, 2, 3);
-  const f = s.facing;
   rect(ctx, dark, f * 2 - 7, -11, 14, 10); rect(ctx, mid, f * 2 - 5, -10, 10, 4);
-  const eye = s.stun ? '#c9d2cd' : '#ff4a3d';
+  const angry = (crouch || rear > 0) && Math.floor(time * 16) % 2 === 0;
+  const eye = s.stun ? '#c9d2cd' : angry ? '#ffd0c8' : '#ff4a3d';
   rect(ctx, eye, f * 6 - 1, -9, 2, 2); rect(ctx, eye, f * 3 - 1, -9, 2, 2); rect(ctx, eye, f * 6 - 1, -6, 2, 2); rect(ctx, eye, f * 3 - 1, -6, 2, 2);
-  rect(ctx, '#e9e2f0', f * 7 - 1, -2, 2, 3); rect(ctx, '#e9e2f0', f * 3 - 1, -2, 2, 3);
+  // Клыки: раскрыты на дыбах, сомкнуты в укусе.
+  const open = Math.round(rear * 3);
+  rect(ctx, '#e9e2f0', f * 7 - 1 + f * open, -2, 2, 3 + open); rect(ctx, '#e9e2f0', f * 3 - 1 - f * open, -2, 2, 3 + open);
   if (s.flash > 0) { ctx.globalAlpha = s.flash * 3; rect(ctx, '#fff3d6', -24, -28, 48, 30); ctx.globalAlpha = 1; }
   if (s.stun) { const sx = Math.cos(time * 5) * 12; rect(ctx, '#f6e2a3', sx - 2, -34, 5, 3); rect(ctx, '#f6e2a3', -sx - 2, -31, 5, 3); }
   ctx.restore();
@@ -488,6 +508,89 @@ function drawLightRing(ctx, l, time) {
   ctx.save(); ctx.strokeStyle = `rgba(255,220,140,${0.28 + Math.sin(time * 2 + l.x) * 0.06})`; ctx.lineWidth = 1.5; ctx.setLineDash([6, 6]);
   ctx.beginPath(); ctx.ellipse(l.x, l.y - 14, l.radius, l.radius, 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
 }
+// Урок 05: мастерская на поляне. Лампа над дверью светит кругом; на верстаке банка со светлячками ждёт героя.
+function drawWorkshop(ctx, game, time) {
+  const { hut, bench, sign } = game.workshop, x = hut.x, y = hut.y;
+  shadow(ctx, x, y + 2, 44, 7);
+  rect(ctx, '#4a3b4f', x - 36, y - 50, 72, 50);
+  for (let i = 0; i < 5; i++) rect(ctx, '#5b4a62', x - 34, y - 46 + i * 10, 68, 2);
+  rect(ctx, '#6d7474', x - 38, y - 8, 76, 8); rect(ctx, '#8a9494', x - 36, y - 7, 18, 3); rect(ctx, '#8a9494', x + 8, y - 4, 14, 3);
+  const roof = [[88, -50], [74, -58], [58, -66], [40, -74], [22, -82]];
+  for (const [w, top] of roof) { rect(ctx, '#35506a', x - w / 2, y + top, w, 9); rect(ctx, '#4a6f8e', x - w / 2 + 2, y + top, w - 4, 3); }
+  rect(ctx, '#2a1c2a', x + 12, y - 40, 16, 14); rect(ctx, Math.sin(time * 2) > 0 ? '#ffd9a0' : '#ffcf8a', x + 14, y - 38, 12, 10); rect(ctx, '#2a1c2a', x + 19, y - 38, 2, 10); rect(ctx, '#2a1c2a', x + 14, y - 34, 12, 2);
+  rect(ctx, '#2a1c14', x - 12, y - 34, 24, 34); rect(ctx, '#3a2a20', x - 10, y - 32, 20, 32); rect(ctx, '#c9a35c', x + 5, y - 17, 2, 3);
+  const lamp = ctx.createRadialGradient(x, y - 40, 2, x, y - 40, 54);
+  lamp.addColorStop(0, `rgba(255,215,140,${0.22 + Math.sin(time * 3) * 0.04})`); lamp.addColorStop(1, 'rgba(255,215,140,0)');
+  ctx.fillStyle = lamp; ctx.fillRect(x - 54, y - 94, 108, 108);
+  rect(ctx, '#2a2420', x - 5, y - 48, 10, 10); rect(ctx, Math.sin(time * 6) > 0 ? '#ffd36e' : '#ffbf4a', x - 3, y - 46, 6, 7); rect(ctx, '#fff6cf', x - 1, y - 44 + Math.sin(time * 9), 2, 2);
+  shadow(ctx, sign.x, sign.y + 1, 8, 3);
+  rect(ctx, '#6b4a35', sign.x - 2, sign.y - 24, 4, 24); rect(ctx, '#a07a4a', sign.x - 32, sign.y - 34, 64, 13); rect(ctx, '#c49a62', sign.x - 30, sign.y - 32, 60, 2);
+  ctx.fillStyle = '#2b2620'; ctx.font = 'bold 9px monospace'; ctx.textAlign = 'center'; ctx.fillText('МАСТЕРСКАЯ', sign.x, sign.y - 24);
+  shadow(ctx, bench.x, bench.y + 1, 16, 4);
+  rect(ctx, '#4a3426', bench.x - 13, bench.y - 8, 4, 9); rect(ctx, '#4a3426', bench.x + 9, bench.y - 8, 4, 9);
+  rect(ctx, '#5a4030', bench.x - 16, bench.y - 14, 32, 6); rect(ctx, '#7a5a40', bench.x - 14, bench.y - 16, 28, 3);
+  // Банка на верстаке: пустая и прозрачная без объекта, со светлячками внутри — пока рой не забрали.
+  const s = game.swarm, jx = bench.x, jy = bench.y - 16;
+  ctx.save(); ctx.fillStyle = 'rgba(200,230,240,0.22)'; ctx.fillRect(jx - 7, jy - 16, 14, 16); ctx.strokeStyle = 'rgba(220,240,250,0.6)'; ctx.lineWidth = 1; ctx.strokeRect(jx - 7.5, jy - 16.5, 15, 17); ctx.restore();
+  rect(ctx, '#6b4a35', jx - 5, jy - 19, 10, 3);
+  if (s && !game.swarmReceived) {
+    const [color, light] = colorOf(s.item.color);
+    for (let i = 0; i < Math.min(5, s.item.count); i++) firefly(ctx, jx - 4 + Math.sin(time * 2.1 + i * 2) * 4, jy - 8 + Math.cos(time * 1.7 + i) * 4, color, light, time + i, 0.7);
+  }
+}
+// Светлячок: тельце с мерцающими крыльями и свечением цвета ученика. Поверх темноты леса светится сам.
+function firefly(ctx, x, y, color, light, phase, scale = 1) {
+  const blink = 0.6 + Math.sin(phase * 6) * 0.3;
+  ctx.save(); ctx.translate(Math.round(x), Math.round(y)); ctx.scale(scale, scale);
+  ctx.globalCompositeOperation = 'lighter';
+  const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 14);
+  glow.addColorStop(0, `rgba(${rgb(color)},${0.55 * blink})`); glow.addColorStop(0.5, `rgba(${rgb(color)},${0.18 * blink})`); glow.addColorStop(1, `rgba(${rgb(color)},0)`);
+  ctx.fillStyle = glow; ctx.fillRect(-14, -14, 28, 28);
+  ctx.globalCompositeOperation = 'source-over';
+  rect(ctx, light, -1, -1, 3, 2); rect(ctx, color, -2, 0, 1, 1);
+  const wing = Math.floor(phase * 24) % 2 === 0;
+  ctx.globalAlpha = 0.8;
+  rect(ctx, '#ffffff', -3, wing ? -3 : -2, 2, 1); rect(ctx, '#ffffff', 2, wing ? -3 : -2, 2, 1);
+  ctx.restore();
+}
+const rgb = hex => `${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)}`;
+// Где сейчас i-й светлячок: живой рой вокруг героя; бросок к Древню на укус; разлёт после удара Древня.
+export function fireflyAt(game, i, n, time) {
+  const p = game.player, s = game.swarm, seed = i * 1.73 + 0.4;
+  const base = {
+    x: p.x + Math.cos(time * (0.9 + (i % 3) * 0.25) + seed) * (24 + (i % 4) * 6) + Math.sin(time * 2.3 + seed) * 4,
+    y: p.y - 26 + Math.sin(time * (1.4 + (i % 2) * 0.35) + seed * 2) * (11 + (i % 3) * 3),
+  };
+  if (s.scatter > 0) { const k = Math.sin(Math.min(1, s.scatter / 1.2) * Math.PI / 2); return { x: base.x + Math.cos(seed * 3) * 80 * k, y: base.y + Math.sin(seed * 3) * 55 * k - 10 * k }; }
+  if (s.dart > 0 && game.treant && !game.treant.defeated) {
+    const k = Math.sin((1 - s.dart / 0.4) * Math.PI), t = game.treant;
+    return { x: base.x + (t.x + Math.cos(seed) * 14 - base.x) * k, y: base.y + (t.y - 36 + Math.sin(seed) * 12 - base.y) * k };
+  }
+  return base;
+}
+// Рой светлячков над героем, полёт новичка от кристалла, подпись — ответ describe(swarm). Рисуется поверх темноты леса.
+function drawSwarm(ctx, game, time) {
+  const s = game.swarm; if (!s || !game.swarmReceived) return;
+  const p = game.player, [color, light] = colorOf(s.item.color);
+  const n = Math.max(0, Math.min(s.max, Math.round(s.item.count)));
+  for (let i = 0; i < n; i++) {
+    const pos = fireflyAt(game, i, n, time);
+    // шлейф: три прошлых положения
+    for (let k = 3; k >= 1; k--) { const past = fireflyAt(game, i, n, time - k * 0.05); ctx.globalAlpha = 0.35 - k * 0.09; rect(ctx, color, past.x - 1, past.y - 1, 2, 2); }
+    ctx.globalAlpha = 1;
+    firefly(ctx, pos.x, pos.y, color, light, time + i * 0.7);
+  }
+  for (const flight of s.flights) {
+    if (flight.t < 0) continue;
+    const t = Math.min(1, flight.t), ease = t * (2 - t), tx = p.x, ty = p.y - 26;
+    firefly(ctx, flight.x + (tx - flight.x) * ease, flight.y + (ty - flight.y) * ease - Math.sin(t * Math.PI) * 40, flight.color, light, time * 1.5 + flight.x);
+  }
+  ctx.save();
+  ctx.font = 'bold 10px monospace'; ctx.textAlign = 'center';
+  ctx.fillStyle = '#1b2228'; ctx.fillText(s.label, Math.round(p.x) + 1, Math.round(p.y) - 47);
+  ctx.fillStyle = light; ctx.fillText(s.label, Math.round(p.x), Math.round(p.y) - 48);
+  ctx.restore();
+}
 function drawForestSign(ctx) {
   const { x, y } = FOREST_SIGN;
   shadow(ctx, x, y + 1, 8, 3);
@@ -495,8 +598,13 @@ function drawForestSign(ctx) {
   ctx.fillStyle = '#2b2620'; ctx.font = 'bold 9px monospace'; ctx.textAlign = 'center'; ctx.fillText('← ОСТРОВ', x, y - 24);
 }
 // Древень: пень с корнями-ногами, ветви-руки и крона. Фаза меняет листву, глаза и размер; великан растёт на глазах.
+// Замах: откидывается назад, ветви поднимаются над кроной, листва дрожит; удар — ветви падают вперёд, ствол кренится.
+// Кора урока 05 — светлые пластины с тёмным контуром и трещинами, торчат за край ствола. Горит — пластины чернеют,
+// трещины светятся огнём, часть пластин отвалилась; огонь погас — кора нарастает обратно.
+const BARK_PLATES = [[-16, -35, 7, 10], [9, -35, 7, 10], [-16, -23, 7, 10], [9, -23, 7, 10], [-11, -12, 9, 6], [2, -12, 9, 6], [-19, -6, 9, 5], [10, -6, 9, 5]];
+const treantLean = t => { const pose = attackPose(t); return -pose.lift * 3 + pose.slam * 5; };
 function drawTreant(ctx, t, time) {
-  const stats = PHASE_STATS[t.phase] ?? PHASE_STATS.calm;
+  const stats = PHASE_STATS[t.phase] ?? PHASE_STATS.calm, pose = attackPose(t), f = t.facing;
   const scale = stats.scale * (1 + (t.grow > 0 ? Math.sin(t.grow * 12) * 0.08 : 0));
   const x = Math.round(t.x), y = Math.round(t.y);
   shadow(ctx, x, y + 2, 18 * scale, 6 * scale);
@@ -506,22 +614,117 @@ function drawTreant(ctx, t, time) {
     aura.addColorStop(0, `rgba(255,90,70,${0.26 + Math.sin(time * 9) * 0.08})`); aura.addColorStop(1, 'rgba(255,90,70,0)');
     ctx.fillStyle = aura; ctx.fillRect(-52, -86, 104, 104);
   }
-  const w = Math.sin(time * 20) * t.wobble * 3, sway = Math.sin(time * 2 + t.x) * 3;
+  if (t.burning > 0) {
+    const fire = ctx.createRadialGradient(0, -36, 6, 0, -36, 58);
+    fire.addColorStop(0, `rgba(255,140,60,${0.34 + Math.sin(time * 14) * 0.1})`); fire.addColorStop(1, 'rgba(255,140,60,0)');
+    ctx.fillStyle = fire; ctx.fillRect(-58, -94, 116, 116);
+  }
+  ctx.translate(f * treantLean(t), 0);
+  const shiver = pose.phase === 'windup' ? Math.sin(time * 38) * pose.lift * 1.2 : 0;
+  const w = Math.sin(time * 20) * t.wobble * 3, sway = pose.phase ? 0 : Math.sin(time * 2 + t.x) * 3;
   const bark = t.stun ? '#5d5a52' : t.phase === 'angry' ? '#5a3326' : '#4a3a2a', barkLight = t.stun ? '#8a877e' : t.phase === 'angry' ? '#8a4a36' : '#6b5538';
   const leaf = t.stun ? '#6f7f6f' : t.phase === 'angry' ? '#b8452f' : t.phase === 'giant' ? '#2f6b3a' : '#2f7a4a';
   const leafLight = t.stun ? '#9aa89a' : t.phase === 'angry' ? '#e0663a' : t.phase === 'giant' ? '#4a9a52' : '#4aa062';
   rect(ctx, bark, -16, -7, 9, 9); rect(ctx, bark, 7, -7, 9, 9); rect(ctx, bark, -4, -5, 8, 7);
   rect(ctx, bark, -11 + w, -40, 22, 36); rect(ctx, barkLight, -8 + w, -38, 4, 30); rect(ctx, barkLight, 4 + w, -24, 3, 14);
-  rect(ctx, bark, -27 + w, -31 + sway, 17, 5); rect(ctx, bark, 10 + w, -31 - sway, 17, 5);
-  rect(ctx, leaf, -31 + w, -37 + sway, 9, 9); rect(ctx, leaf, 22 + w, -37 - sway, 9, 9);
-  rect(ctx, leaf, -24 + w, -62, 48, 26); rect(ctx, leafLight, -18 + w, -68, 36, 12); rect(ctx, leaf, -12 + w, -74, 24, 8);
-  rect(ctx, leafLight, -20 + w, -56, 10, 6); rect(ctx, leafLight, 8 + w, -50, 12, 6); rect(ctx, '#9bd27a', -6 + w, -71, 5, 3);
-  const eyes = t.stun ? '#c9d2cd' : t.phase === 'angry' ? '#ff4a3d' : t.chasing ? '#ffd36e' : '#ffe9a8', f = t.facing;
+  const burning = t.bark && t.burning > 0;
+  if (t.bark) drawBark(ctx, t, w, burning, time);
+  const cw = w + shiver + f * (pose.slam * 3 - pose.lift * 2);
+  rect(ctx, leaf, -24 + cw, -62, 48, 26); rect(ctx, leafLight, -18 + cw, -68, 36, 12); rect(ctx, leaf, -12 + cw, -74, 24, 8);
+  rect(ctx, leafLight, -20 + cw, -56, 10, 6); rect(ctx, leafLight, 8 + cw, -50, 12, 6); rect(ctx, '#9bd27a', -6 + cw, -71, 5, 3);
+  // Ветви-руки рисуются поверх кроны: на замахе они поднимаются над листвой и вытягиваются, в ударе падают вперёд и вниз.
+  const angle = pose.phase === 'windup' ? 1.35 * pose.lift : pose.phase === 'strike' ? 1.35 - 2.25 * pose.k : pose.phase === 'recover' ? -0.9 * pose.rest : 0;
+  const reach = 17 + Math.round(7 * Math.max(pose.lift, pose.slam));
+  for (const side of [-1, 1]) {
+    ctx.save(); ctx.translate(side * 10 + w + f * 4 * pose.slam, -29 + side * sway); ctx.rotate(-side * angle);
+    const out = side > 0 ? 0 : -reach;
+    rect(ctx, '#1c130c', out, -3.5, reach, 7); rect(ctx, bark, out, -2.5, reach, 5); rect(ctx, barkLight, out + 2, -2.5, reach - 4, 1);
+    if (t.bark) { rect(ctx, '#1c130c', out + (side > 0 ? 3 : reach - 12), -4, 9, 4); rect(ctx, burning ? '#2b1a12' : t.barkFlash > 0 ? '#efe4c6' : '#8a7050', out + (side > 0 ? 4 : reach - 11), -3, 7, 2); }
+    const tip = side > 0 ? reach - 4 : -reach - 5;
+    rect(ctx, leaf, tip, -6, 9, 9); rect(ctx, leafLight, tip + 2, -6, 4, 3);
+    // Сучки-пальцы на концах ветвей: в ударе ими Древень и бьёт о землю.
+    rect(ctx, bark, side > 0 ? reach + 4 : -reach - 7, -1, 3, 2); rect(ctx, bark, side > 0 ? reach + 2 : -reach - 5, 3, 3, 2);
+    ctx.restore();
+  }
+  const glare = pose.phase === 'windup' && pose.k > 0.55 && Math.floor(time * 16) % 2 === 0;
+  const eyes = t.stun ? '#c9d2cd' : glare ? '#ffffff' : t.phase === 'angry' ? '#ff4a3d' : t.chasing ? '#ffd36e' : '#ffe9a8';
   rect(ctx, '#1b1612', -8 + w + f * 2, -30, 6, 5); rect(ctx, '#1b1612', 2 + w + f * 2, -30, 6, 5);
   rect(ctx, eyes, -7 + w + f * 2, -29, 4, 3); rect(ctx, eyes, 3 + w + f * 2, -29, 4, 3);
-  rect(ctx, '#1b1612', -5 + w, -20, 10, t.phase === 'angry' ? 4 : 2);
+  rect(ctx, '#1b1612', -5 + w, -20, 10, t.phase === 'angry' || pose.phase === 'windup' ? 4 : 2);
   if (t.flash > 0) { ctx.globalAlpha = t.flash * 3; rect(ctx, '#fff3d6', -31, -76, 62, 78); ctx.globalAlpha = 1; }
   if (t.stun) { const sx = Math.cos(time * 5) * 14; rect(ctx, '#f6e2a3', sx - 2, -82, 5, 3); rect(ctx, '#f6e2a3', -sx - 2, -79, 5, 3); }
+  ctx.restore();
+}
+function drawBark(ctx, t, w, burning, time) {
+  // Нарастание после огня: пластины растут от половины до полного размера.
+  const grow = t.regrow > 0 ? 1 - t.regrow / 0.6 * 0.5 : 1;
+  const plate = burning ? '#2b1a12' : t.barkFlash > 0 ? '#efe4c6' : '#8a7050', edge = burning ? '#c0582a' : t.barkFlash > 0 ? '#ffffff' : '#b39770';
+  BARK_PLATES.forEach(([px, py, pw, ph], i) => {
+    if (burning && i % 3 === 1) return;
+    const cw = Math.max(2, Math.round(pw * grow)), ch = Math.max(2, Math.round(ph * grow));
+    const cx = px + w + Math.round((pw - cw) / 2), cy = py + Math.round((ph - ch) / 2);
+    rect(ctx, '#1c130c', cx - 1, cy - 1, cw + 2, ch + 2);
+    rect(ctx, plate, cx, cy, cw, ch);
+    // Рваный верхний край и светлые гребни: так выглядит кора, а не камень.
+    rect(ctx, edge, cx, cy, cw, 1); rect(ctx, '#1c130c', cx + (i % 2 ? 1 : cw - 3), cy - 1, 2, 2);
+    const ember = Math.floor(time * 12 + i) % 2 ? '#ffd36e' : '#ff7a2a', groove = burning ? ember : '#4a3826';
+    for (let gx = 2; gx < cw - 1; gx += 3) rect(ctx, groove, cx + gx, cy + 2 + (gx % 2), 1, ch - 3);
+    if (!burning && t.barkFlash <= 0) { rect(ctx, edge, cx + 1, cy + 2, 1, ch - 4); if (i % 3 === 0) rect(ctx, '#6f9a4f', cx, cy + ch - 2, 3, 2); }
+    if (burning) {
+      // Язычки пламени над пластиной: поднимаются и гаснут.
+      const rise = (time * 34 + i * 5) % 11;
+      ctx.globalAlpha = 1 - rise / 11;
+      rect(ctx, '#ff7a2a', cx + 1, cy - 2 - rise, 3, 3); rect(ctx, '#ffd36e', cx + 2, cy - 3 - rise, 1, 2);
+      ctx.globalAlpha = 1;
+    }
+  });
+}
+// Глаза Древня светятся сквозь темноту леса: видно, куда он смотрит, даже в чаще.
+function treantEyes(ctx, t) {
+  const scale = (PHASE_STATS[t.phase] ?? PHASE_STATS.calm).scale, f = t.facing, lean = treantLean(t) * f;
+  const color = t.stun ? '200,210,205' : t.phase === 'angry' ? '255,74,61' : '255,211,110', strength = t.attack?.phase === 'windup' ? 0.85 : 0.5;
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  for (const ex of [-5, 5]) {
+    const gx = t.x + (ex + f * 2 + lean) * scale, gy = t.y - 27.5 * scale, r = 8 * scale;
+    const glow = ctx.createRadialGradient(gx, gy, 0, gx, gy, r);
+    glow.addColorStop(0, `rgba(${color},${strength})`); glow.addColorStop(1, `rgba(${color},0)`);
+    ctx.fillStyle = glow; ctx.fillRect(gx - r, gy - r, r * 2, r * 2);
+  }
+  ctx.restore();
+}
+// Замах босса: круг на земле наполняется к удару. Пунктир — босс ещё целится за героем, сплошная линия — круг застыл, уходи.
+const TELEGRAPH = { guardian: '255,120,90', spider: '205,150,255', calm: '255,180,90', angry: '255,80,60', giant: '255,130,60' };
+function drawTelegraph(ctx, boss, color) {
+  const a = boss?.attack;
+  if (!a || a.phase !== 'windup' || boss.defeated) return;
+  const k = Math.min(1, a.t / a.windup), z = a.zone, locked = a.t >= a.lockAt;
+  ctx.save();
+  ctx.fillStyle = `rgba(${color},${0.1 + 0.08 * k})`; ctx.beginPath(); ctx.arc(z.x, z.y, z.r, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = `rgba(${color},${0.2 + 0.25 * k})`; ctx.beginPath(); ctx.arc(z.x, z.y, z.r * k, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = `rgba(${color},${locked ? 0.9 : 0.55})`; ctx.lineWidth = locked ? 2 : 1.5; if (!locked) ctx.setLineDash([5, 4]);
+  ctx.beginPath(); ctx.arc(z.x, z.y, z.r, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+}
+// След удара: волна хранителя, трещины от ветвей Древня, две царапины клыков паука.
+function drawSlam(ctx, m) {
+  const k = 1 - m.life / m.max, fade = 1 - k;
+  ctx.save(); ctx.lineCap = 'round';
+  if (m.kind === 'bite') {
+    ctx.strokeStyle = `rgba(240,230,255,${fade})`; ctx.lineWidth = 2;
+    for (const dx of [-5, 5]) { ctx.beginPath(); ctx.arc(m.x + dx, m.y - 20, 7, Math.PI * 0.15, Math.PI * 0.85); ctx.stroke(); }
+  } else {
+    const color = m.kind === 'guardian' ? '230,220,190' : '200,170,120';
+    ctx.strokeStyle = `rgba(${color},${fade * 0.85})`; ctx.lineWidth = 1 + fade * 3;
+    ctx.beginPath(); ctx.arc(m.x, m.y, m.r * (0.5 + 0.8 * k), 0, Math.PI * 2); ctx.stroke();
+    if (m.kind === 'treant') {
+      ctx.strokeStyle = `rgba(26,18,10,${Math.min(1, fade * 1.6)})`; ctx.lineWidth = 2;
+      for (let i = 0; i < 6; i++) {
+        const a = i / 6 * Math.PI * 2 + hash(i, Math.round(m.x)) * 0.8, len = m.r * (0.55 + hash(i, Math.round(m.y)) * 0.4);
+        ctx.beginPath(); ctx.moveTo(m.x, m.y);
+        ctx.lineTo(m.x + Math.cos(a + 0.25) * len * 0.5, m.y + Math.sin(a + 0.25) * len * 0.5); ctx.lineTo(m.x + Math.cos(a) * len, m.y + Math.sin(a) * len); ctx.stroke();
+      }
+    }
+  }
   ctx.restore();
 }
 function treantLabel(ctx, t, player) {
@@ -530,8 +733,9 @@ function treantLabel(ctx, t, player) {
   rect(ctx, '#1b2228cc', t.x - width / 2 - 2, top - 2, width + 4, 8);
   rect(ctx, '#3d2b2b', t.x - width / 2, top, width, 4);
   rect(ctx, t.phase === 'angry' ? '#ff5a4a' : t.phase === 'giant' ? '#9fe08a' : '#7fd3a0', t.x - width / 2, top, filled, 4);
+  if (t.bark && t.burning > 0) rect(ctx, '#ffb46a', t.x - width / 2, top + 5, Math.round(width * Math.min(1, t.burning / 2.5)), 2);
   ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center';
-  const label = `${t.name} · ${PHASE_LABEL[t.phase] ?? t.phase}`;
+  const label = `${t.name} · ${PHASE_LABEL[t.phase] ?? t.phase}${t.bark ? (t.burning > 0 ? ' · кора горит' : ' · кора') : ''}`;
   ctx.fillStyle = '#1b2228'; ctx.fillText(label, t.x + 1, top - 5);
   ctx.fillStyle = t.phase === 'angry' ? '#ffb3a3' : '#dff5c8'; ctx.fillText(label, t.x, top - 6);
   if (t.says && Math.hypot(player.x - t.x, player.y - t.y) < 200) speechBubble(ctx, t, top);
@@ -550,9 +754,17 @@ function drawForestDark(ctx, game, time) {
     g.addColorStop(0, `rgba(0,0,0,${strength})`); g.addColorStop(0.75, `rgba(0,0,0,${strength * 0.8})`); g.addColorStop(1, 'rgba(0,0,0,0)');
     d.fillStyle = g; d.fillRect(x - r, y - r, r * 2, r * 2);
   };
-  for (const l of game.lanterns) hole(l.x, l.y - 14, l.radius + Math.sin(time * 3 + l.x) * 2);
+  const lights = game.workshop ? [...game.lanterns, game.workshop.light] : game.lanterns;
+  for (const l of lights) hole(l.x, l.y - 14, l.radius + Math.sin(time * 3 + l.x) * 2);
   hole(game.player.x, game.player.y - 8, 60, 0.92);
-  if (game.treant && !game.treant.defeated) hole(game.treant.x, game.treant.y - 24, 44, 0.55);
+  // Каждый светлячок освещает кусочек леса: чем больше рой, тем дальше видно.
+  if (game.swarm && game.swarmReceived) {
+    const n = Math.min(game.swarm.max, Math.round(game.swarm.item.count));
+    for (let i = 0; i < n; i++) { const f = fireflyAt(game, i, n, time); hole(f.x, f.y, 30, 0.7); }
+  }
+  if (game.treant && !game.treant.defeated && game.treant.burning > 0) hole(game.treant.x, game.treant.y - 30, 70, 0.6);
+  // Древень виден целиком — от корней до кроны: в темноте должен читаться и замах, и кора.
+  if (game.treant && !game.treant.defeated) { const sc = (PHASE_STATS[game.treant.phase] ?? PHASE_STATS.calm).scale; hole(game.treant.x, game.treant.y - 36 * sc, 58 * sc, 0.72); }
   ctx.drawImage(darkLayer, 0, 0);
 }
 // Эффекты оружия: росчерк меча, широкий взмах топора, волна молота и молния за потерянный рецепт.
@@ -695,10 +907,16 @@ export function createRenderer(canvas) {
       if (tileAt(Math.floor(x / TILE), Math.floor(y / TILE)) === '#') rect(ctx, '#8abbbb', x, y, 12, 1);
     }
     ctx.globalAlpha = 1;
-    if (forest) for (const l of game.lanterns) drawLightRing(ctx, l, ambientTime);
+    if (forest) for (const l of game.workshop ? [...game.lanterns, game.workshop.light] : game.lanterns) drawLightRing(ctx, l, ambientTime);
+    // Земля под бойцами: следы ударов и круги замаха — под спрайтами, чтобы босс стоял на своём круге.
+    for (const m of game.slams ?? []) if (m.area === (game.area ?? 'island')) drawSlam(ctx, m);
+    if (forest) drawTelegraph(ctx, game.treant, TELEGRAPH[game.treant?.phase] ?? TELEGRAPH.calm);
+    else { drawTelegraph(ctx, game.guardian, TELEGRAPH.guardian); drawTelegraph(ctx, game.spider, TELEGRAPH.spider); }
     const drawables = forest ? [
       ...activeObstacles().filter(o => o.kind === 'tree').map(o => ({ y: o.y, draw: () => tree(ctx, o) })),
       ...game.lanterns.map(l => ({ y: l.y, draw: () => drawLantern(ctx, l, ambientTime) })),
+      ...(game.workshop ? [{ y: game.workshop.hut.y, draw: () => drawWorkshop(ctx, game, ambientTime) }] : []),
+      ...game.forestCrystals.filter(c => !c.taken).map(c => ({ y: c.y, draw: () => drawCrystal(ctx, c.x, c.y, motionPreference.matches ? 0 : time, c.id + 40, true) })),
       { y: FOREST_SIGN.y, draw: () => drawForestSign(ctx) },
       ...(game.treant && !game.treant.defeated ? [{ y: game.treant.y, draw: () => drawTreant(ctx, game.treant, time) }] : []),
       { y: game.player.y, draw: () => drawPlayer(ctx, game.player, time, game.dashTime, game.forgeSettings && game.weaponsReceived ? game.weapon : null, game.pulseWeapon && game.pulse > 0 ? 1 - game.pulse / 0.38 : 0) },
@@ -706,7 +924,7 @@ export function createRenderer(canvas) {
       { y: portal.y, draw: () => drawPortal(ctx, game.collected >= game.config.crystalsToWin, time) },
       ...obstacles.filter(o => o.kind === 'tree').map(o => ({ y: o.y, draw: () => tree(ctx, o) })),
       ...game.crystals.filter(c => !c.taken).map(c => ({ y: c.y, draw: () => drawCrystal(ctx, c.x, c.y, motionPreference.matches ? 0 : time, c.id) })),
-      ...game.monsters.filter(m => !m.dead).map(m => ({ y: m.y, draw: () => { m.type === 'beetle' ? beetle(ctx, m, time) : slime(ctx, m, time); monsterHealthBar(ctx, m); } })),
+      ...game.monsters.filter(m => !m.dead).map(m => ({ y: m.y, draw: () => { squashed(ctx, m, () => m.type === 'beetle' ? beetle(ctx, m, time) : slime(ctx, m, time)); monsterHealthBar(ctx, m); } })),
       ...(game.guardian && !game.guardian.defeated ? [{ y: game.guardian.y, draw: () => guardian(ctx, game.guardian, time) }] : []),
       ...(game.secret && !game.secret.taken ? [{ y: game.secret.y, draw: () => drawSecret(ctx, game.secret, motionPreference.matches ? 0 : time) }] : []),
       ...(game.smith ? [
@@ -724,7 +942,7 @@ export function createRenderer(canvas) {
     drawables.sort((a, b) => a.y - b.y).forEach(o => o.draw());
     if (forest) {
       drawForestDark(ctx, game, ambientTime);
-      if (game.treant && !game.treant.defeated) treantLabel(ctx, game.treant, game.player);
+      if (game.treant && !game.treant.defeated) { treantEyes(ctx, game.treant); treantLabel(ctx, game.treant, game.player); }
     } else {
       if (game.player.webbed > 0) drawWebbed(ctx, game.player, time);
       for (const web of game.webs) drawWeb(ctx, web);
@@ -734,6 +952,7 @@ export function createRenderer(canvas) {
       if (game.forging) speechBubble(ctx, { x: game.smith.x, says: game.forging.started ? 'Перековываю… сейчас проверю.' : 'Новый файл! Нажми «Продолжить» — перекую.' }, game.smith.y - 56);
       else if (game.smith?.says && Math.hypot(game.player.x - game.smith.x, game.player.y - game.smith.y) < 180) speechBubble(ctx, game.smith, game.smith.y - 56);
     }
+    drawSwarm(ctx, game, ambientTime);
     if (game.pulse > 0) {
       const progress = 1 - game.pulse / 0.38;
       if (game.pulseWeapon) drawWeaponEffect(ctx, game, progress, realTime);
@@ -742,7 +961,7 @@ export function createRenderer(canvas) {
         ctx.beginPath(); ctx.ellipse(game.player.x, game.player.y - 8, 96 * progress, 64 * progress, 0, 0, Math.PI * 2); ctx.stroke();
       }
     }
-    for (const part of game.particles) { ctx.globalAlpha = Math.max(0, part.life / 0.7); rect(ctx, part.color, part.x, part.y, 3, 3); }
+    for (const part of game.particles) { ctx.globalAlpha = Math.max(0, part.life / 0.7); rect(ctx, part.color, part.x, part.y, part.size ?? 3, part.size ?? 3); }
     ctx.globalAlpha = 1;
     for (const label of game.texts) {
       ctx.globalAlpha = Math.min(1, label.life * 3); ctx.fillStyle = label.color; ctx.font = 'bold 14px monospace'; ctx.textAlign = 'center';

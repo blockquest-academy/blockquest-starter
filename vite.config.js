@@ -1,14 +1,19 @@
 import { defineConfig, transformWithEsbuild } from 'vite';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { academyBridge } from './scripts/lib/academy-bridge.js';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)));
 
 export default defineConfig({
   server: { hmr: { overlay: false } },
-  plugins: [{
+  plugins: [academyBridge(root), {
     name: 'student-config-syntax-feedback',
     enforce: 'pre',
     async transform(code, id) {
       // Vite не всегда разбирает синтаксис обычного JS до отправки браузеру.
       // Здесь обеспечиваем стандартный экран ошибки с точной строкой для новичка.
-      const file = !id.includes('?') && /\/student\/(config|rules|guardian|monsters|forge)\.js$/.exec(id)?.[1];
+      const file = !id.includes('?') && /\/student\/(config|rules|guardian|monsters|forge|forest|artifact)\.js$/.exec(id)?.[1];
       if (!file) return;
       const result = await transformWithEsbuild(code, id, { loader: 'js' }).catch(error => {
         const location = error.errors?.[0]?.location;

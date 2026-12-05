@@ -1,0 +1,1129 @@
+{
+  "schema": 1,
+  "id": "season-1/lesson-05",
+  "number": 5,
+  "title": {
+    "ru": "Мастерская"
+  },
+  "tagline": {
+    "ru": "Объект — коробка с отделениями: рой светлячков, который жалит Древня и поджигает кору"
+  },
+  "minutes": 90,
+  "file": "student/artifact.js",
+  "concept": {
+    "ru": "Объект: имя, цвет, число светлячков и сила в одной коробке. Отделение открывается через точку. Функция получает объект, читает и меняет его отделения, считает по ним формулу и отвечает да/нет."
+  },
+  "perk": {
+    "ru": "Древень оброс корой: оружие её не берёт. На поляне леса открылась мастерская, а рой светлячков из твоего файла жалит Древня, поджигает кору и растёт от кристаллов леса."
+  },
+  "tracks": {
+    "main": {
+      "ru": "Маршрут"
+    },
+    "side": {
+      "ru": "Для быстрых"
+    },
+    "home": {
+      "ru": "Домашка"
+    }
+  },
+  "warmup": {
+    "ru": [
+      "Устно: `function isDanger(health) { return health <= 30; }` — что вернёт `isDanger(30)`? А `isDanger(31)`?",
+      "Кто вызывал `treantPhase` — ты или игра? Почему у неё `export`, а у `isDanger` нет?",
+      "В уроке 02 у хранителя были `guardianName`, `guardianColor`, `guardianHealth`. Сколько строк нужно, чтобы описать второго хранителя?"
+    ]
+  },
+  "steps": [
+    {
+      "id": "enter-workshop",
+      "track": "main",
+      "kind": "play",
+      "required": true,
+      "minutes": "00–06",
+      "title": {
+        "ru": "Найди мастерскую"
+      },
+      "task": {
+        "ru": "Древень оброс корой. На поляне леса открылась мастерская: найди её и зайди в дверь."
+      },
+      "actions": {
+        "ru": [
+          "В лаборатории нажми «Урок 05», иди в лес через восточные ворота.",
+          "Ударь Древня один раз: над ним «0 · кора». Отступи в круг света.",
+          "Мастерская — на севере поляны, правее и выше малого фонаря: синяя крыша, лампа над дверью. Встань на порог."
+        ]
+      },
+      "expect": {
+        "ru": "«0 · кора» над Древнем. У мастерской лампа и круг света, вывеска «МАСТЕРСКАЯ». На верстаке пустая банка: «Банка пуста: напиши объект swarm»."
+      },
+      "explain": {
+        "ru": "Древня из урока 04 можно было задолбить. Этого нельзя: кора не пропускает оружие. Лампа мастерской светит кругом, как фонарь, Древень туда не заходит. Банка пуста, потому что рой игра читает из твоего файла `student/artifact.js`, а там его ещё нет."
+      },
+      "hints": {
+        "ru": [
+          "Войди в ворота на восточном берегу острова, как в уроке 04.",
+          "От входа в лес иди на север, мимо малого фонаря: мастерская выше и правее него.",
+          "Дверь — внизу домика, под лампой. Встань на порог."
+        ]
+      },
+      "check": {
+        "type": "game",
+        "key": "lesson-05.workshop"
+      },
+      "smith": {
+        "ru": "Кора не пропускает сталь. Нужен рой."
+      }
+    },
+    {
+      "id": "swarm-object",
+      "track": "main",
+      "kind": "code",
+      "required": true,
+      "minutes": "06–18",
+      "title": {
+        "ru": "Рой: один объект"
+      },
+      "task": {
+        "ru": "Опиши рой одним объектом: имя, цвет, число светлячков и сила в одной коробке."
+      },
+      "actions": {
+        "ru": [
+          "Открой `student/artifact.js`.",
+          "Ниже строки «РОЙ» напиши `export const swarm = { name: \"Светлячки\", color: \"gold\", count: 2, power: 2 };`",
+          "Сохрани. Зайди в дверь мастерской и выпусти рой."
+        ]
+      },
+      "where": {
+        "file": "student/artifact.js",
+        "anchor": "РОЙ",
+        "place": "below"
+      },
+      "code": "export const swarm = { name: \"Светлячки\", color: \"gold\", count: 2, power: 2 };",
+      "expect": {
+        "ru": "В банке на верстаке два золотых светлячка. Зашёл в дверь — «Светлячки — твои!», два светлячка кружат вокруг героя, над ним «Светлячки ✦ 2»."
+      },
+      "explain": {
+        "ru": "В уроке 02 у хранителя было много отдельных имён. Объект — одна коробка с подписанными отделениями: `name`, `color`, `count`, `power`. Отделение пишется так: имя, двоеточие, значение, между отделениями запятая. Заглянуть в отделение — точка: `swarm.count`."
+      },
+      "hints": {
+        "ru": [
+          "Объект пишется в фигурных скобках `{ }`. Внутри четыре отделения через запятую.",
+          "`name` и `color` — текст в кавычках, `count` и `power` — числа без кавычек. Цвета: gold, red, blue, green, purple, white, orange, pink, cyan.",
+          "`export const swarm = { name: \"Светлячки\", color: \"gold\", count: 2, power: 2 };` — имя можно своё."
+        ]
+      },
+      "check": {
+        "type": "value",
+        "file": "student/artifact.js",
+        "name": "swarm",
+        "shape": {
+          "name": "string",
+          "color": "string",
+          "count": "number",
+          "power": "number"
+        },
+        "min": {
+          "count": 0,
+          "power": 1
+        }
+      },
+      "smith": {
+        "ru": "Коробка с четырьмя отделениями: name, color, count, power."
+      }
+    },
+    {
+      "id": "describe",
+      "track": "main",
+      "kind": "code",
+      "required": true,
+      "minutes": "18–28",
+      "title": {
+        "ru": "Прочитай отделение: describe"
+      },
+      "task": {
+        "ru": "Напиши подпись роя из его имени и числа светлячков: игра будет звать `describe(swarm)` и писать ответ над героем."
+      },
+      "actions": {
+        "ru": [
+          "Ниже объекта напиши `export function describe(swarm) {` и закрой `}`.",
+          "Внутри: `return swarm.name + \" · светлячков \" + swarm.count;`",
+          "Сохрани: подпись над героем стала твоей."
+        ]
+      },
+      "where": {
+        "file": "student/artifact.js",
+        "anchor": "export const swarm",
+        "place": "below"
+      },
+      "code": "export function describe(swarm) {\n  return swarm.name + \" · светлячков \" + swarm.count;\n}",
+      "expect": {
+        "ru": "Над героем «Светлячки · светлячков 2». Карточка «Подпись роя» ✔: таблица сходится."
+      },
+      "explain": {
+        "ru": "Игра отдаёт функции коробку, а `swarm` в скобках — её имя внутри функции: любая коробка, которую дали. `swarm.name` — заглянуть в отделение name. Плюс склеивает текст, как `\"Я \" + guardianName` в уроке 02. `describe` зовёт игра, поэтому `export`."
+      },
+      "hints": {
+        "ru": [
+          "В таблице видно, с чем игра зовёт функцию: `describe({ name: \"Искры\", count: 7 })`. В ответе должны быть и имя, и число.",
+          "Отделения читаются через точку: `swarm.name`, `swarm.count`. Склей их плюсом с текстом между.",
+          "`return swarm.name + \" · светлячков \" + swarm.count;` Точку `·` можно заменить на запятую или двоеточие."
+        ]
+      },
+      "check": {
+        "type": "run",
+        "file": "student/artifact.js",
+        "fn": "describe",
+        "expect": "contains",
+        "cases": [
+          [
+            [
+              {
+                "name": "Искры",
+                "color": "red",
+                "count": 7,
+                "power": 2
+              }
+            ],
+            [
+              "Искры",
+              "7"
+            ]
+          ],
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 2,
+                "power": 2
+              }
+            ],
+            [
+              "Светлячки",
+              "2"
+            ]
+          ]
+        ],
+        "hidden": [
+          [
+            [
+              {
+                "name": "Лучи",
+                "color": "blue",
+                "count": 12,
+                "power": 3
+              }
+            ],
+            [
+              "Лучи",
+              "12"
+            ]
+          ]
+        ]
+      },
+      "smith": {
+        "ru": "swarm.name и swarm.count — отделения через точку."
+      }
+    },
+    {
+      "id": "on-crystal",
+      "track": "main",
+      "kind": "code",
+      "required": true,
+      "minutes": "28–40",
+      "title": {
+        "ru": "Кристалл зовёт светлячка: onCrystal"
+      },
+      "task": {
+        "ru": "Пусть каждый кристалл леса зовёт в рой ещё одного светлячка."
+      },
+      "actions": {
+        "ru": [
+          "Ниже `describe` напиши `export function onCrystal(swarm) {` и закрой `}`.",
+          "Внутри две строки: `swarm.count = swarm.count + 1;` и `return swarm;`",
+          "Сохрани, иди в лес и подбери кристалл на поляне."
+        ]
+      },
+      "where": {
+        "file": "student/artifact.js",
+        "anchor": "export function describe",
+        "place": "below"
+      },
+      "code": "export function onCrystal(swarm) {\n  swarm.count = swarm.count + 1;\n  return swarm;\n}",
+      "expect": {
+        "ru": "Светлячок летит от кристалла к герою и присоединяется к рою. Над героем «✦ 3», подпись «Светлячки · светлячков 3»."
+      },
+      "explain": {
+        "ru": "Отделение можно изменить, как коробку `let` в кузнице: `swarm.count = swarm.count + 1`. Память живёт в объекте, а не в `let` снаружи функции. `return swarm` отдаёт коробку обратно игре: без него игра получит «ничего»."
+      },
+      "hints": {
+        "ru": [
+          "Игра зовёт `onCrystal(swarm)` при каждом кристалле леса, как манекен звал `onHit` при каждом ударе.",
+          "Новое значение отделения: `swarm.count = swarm.count + 1;` Слева куда кладём, справа что.",
+          "В конце обязательно `return swarm;` — верни коробку игре."
+        ]
+      },
+      "check": {
+        "type": "run",
+        "file": "student/artifact.js",
+        "fn": "onCrystal",
+        "cases": [
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 2,
+                "power": 2
+              }
+            ],
+            {
+              "name": "Светлячки",
+              "color": "gold",
+              "count": 3,
+              "power": 2
+            }
+          ],
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 0,
+                "power": 2
+              }
+            ],
+            {
+              "name": "Светлячки",
+              "color": "gold",
+              "count": 1,
+              "power": 2
+            }
+          ]
+        ],
+        "hidden": [
+          [
+            [
+              {
+                "name": "Лучи",
+                "color": "blue",
+                "count": 4,
+                "power": 3
+              }
+            ],
+            {
+              "name": "Лучи",
+              "color": "blue",
+              "count": 5,
+              "power": 3
+            }
+          ]
+        ]
+      },
+      "smith": {
+        "ru": "Измени отделение и верни коробку: return swarm."
+      }
+    },
+    {
+      "id": "sting-damage",
+      "track": "main",
+      "kind": "code",
+      "required": true,
+      "minutes": "50–62",
+      "title": {
+        "ru": "Жало роя: stingDamage"
+      },
+      "task": {
+        "ru": "Пусть рой жалит Древня: урон укуса — число светлячков, умноженное на силу."
+      },
+      "actions": {
+        "ru": [
+          "Ниже `onCrystal` напиши `export function stingDamage(swarm) {` и закрой `}`.",
+          "Внутри: `return swarm.count ? swarm.power;` — какой знак вместо `?` даёт из 3 и 2 число 6?",
+          "Сохрани, подойди к Древню и не отходи: рой жалит раз в секунду."
+        ]
+      },
+      "where": {
+        "file": "student/artifact.js",
+        "anchor": "export function onCrystal",
+        "place": "below"
+      },
+      "code": "export function stingDamage(swarm) {\n  return swarm.count * swarm.power;\n}",
+      "expect": {
+        "ru": "Светлячки срываются к Древню, над ним «-6 · рой» каждую секунду, здоровье тает. Кора пока цела: молот всё ещё «0 · кора»."
+      },
+      "explain": {
+        "ru": "Формула из двух отделений: три светлячка по две силы — шесть урона. Как рецепт кузнеца `metal * 4 + 2`, только числа лежат в коробке. Это единственный урон, который проходит сквозь кору: медленно, но проходит."
+      },
+      "hints": {
+        "ru": [
+          "Посмотри таблицу: 3 и 2 → 6, 2 и 5 → 10, 0 и 2 → 0. Попробуй `+` — что скажет таблица?",
+          "Каждый светлячок жалит на `power`: сила повторяется столько раз, сколько светлячков. Знак умножения — `*`.",
+          "`return swarm.count * swarm.power;` — одна строка внутри функции."
+        ]
+      },
+      "check": {
+        "type": "run",
+        "file": "student/artifact.js",
+        "fn": "stingDamage",
+        "cases": [
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 3,
+                "power": 2
+              }
+            ],
+            6
+          ],
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 0,
+                "power": 2
+              }
+            ],
+            0
+          ],
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 2,
+                "power": 5
+              }
+            ],
+            10
+          ]
+        ],
+        "hidden": [
+          [
+            [
+              {
+                "name": "Лучи",
+                "color": "blue",
+                "count": 5,
+                "power": 4
+              }
+            ],
+            20
+          ]
+        ]
+      },
+      "smith": {
+        "ru": "Каждый светлячок жалит на power. Умножь."
+      }
+    },
+    {
+      "id": "can-burn",
+      "track": "main",
+      "kind": "code",
+      "required": true,
+      "minutes": "62–72",
+      "title": {
+        "ru": "Кора горит: canBurn"
+      },
+      "task": {
+        "ru": "Пусть кора загорается, когда светлячков три и больше: тогда оружие снова бьёт."
+      },
+      "actions": {
+        "ru": [
+          "Ниже `stingDamage` напиши `export function canBurn(swarm) {` и закрой `}`.",
+          "Внутри: `return swarm.count ? 3;` — какой знак сравнения вместо `?` даст при трёх светлячках `true`, а при двух `false`?",
+          "Сохрани. Собери третьего светлячка, подойди к Древню и бей молотом, пока кора горит."
+        ]
+      },
+      "where": {
+        "file": "student/artifact.js",
+        "anchor": "export function stingDamage",
+        "place": "below"
+      },
+      "code": "export function canBurn(swarm) {\n  return swarm.count >= 3;\n}",
+      "expect": {
+        "ru": "На первом укусе «КОРА ГОРИТ!»: Древень тлеет оранжевым, искры летят вверх, молот бьёт «-38». Через 2,5 секунды без укуса кора гаснет."
+      },
+      "explain": {
+        "ru": "Сравнение — ответ да/нет, как `health <= 30` в `isDanger`. Знаки ты знаешь: `<`, `<=`, `>`, `>=`. Только теперь функцию зовёт игра: при каждом укусе спрашивает, горит ли кора. Граница снова: 3 — уже да, 2 — ещё нет."
+      },
+      "hints": {
+        "ru": [
+          "Это граница, как в `isDanger`: там было `health <= 30`. Здесь светлячков должно быть не меньше трёх.",
+          "3 → true, 2 → false. Знак `>=` или `>`? Подставь 3 и проверь.",
+          "`return swarm.count >= 3;` Кора горит 2,5 секунды после укуса — не отходи от Древня."
+        ]
+      },
+      "check": {
+        "type": "run",
+        "file": "student/artifact.js",
+        "fn": "canBurn",
+        "cases": [
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 3,
+                "power": 2
+              }
+            ],
+            true
+          ],
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 2,
+                "power": 2
+              }
+            ],
+            false
+          ],
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 5,
+                "power": 2
+              }
+            ],
+            true
+          ]
+        ],
+        "hidden": [
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 0,
+                "power": 2
+              }
+            ],
+            false
+          ],
+          [
+            [
+              {
+                "name": "Лучи",
+                "color": "blue",
+                "count": 9,
+                "power": 1
+              }
+            ],
+            true
+          ]
+        ]
+      },
+      "smith": {
+        "ru": "Три светлячка — и кора вспыхнет."
+      }
+    },
+    {
+      "id": "can-join",
+      "track": "main",
+      "kind": "code",
+      "required": false,
+      "minutes": "72–78",
+      "title": {
+        "ru": "Предел: помощник canJoin"
+      },
+      "task": {
+        "ru": "Рой не слушается больше пяти светлячков. Дай этому условию имя и спроси его внутри `onCrystal`."
+      },
+      "actions": {
+        "ru": [
+          "Выше `onCrystal` напиши `function canJoin(swarm) { return swarm.count < 5; }` — без `export`.",
+          "В `onCrystal` оберни прибавку: `if (canJoin(swarm)) { swarm.count = swarm.count + 1; }`",
+          "Сохрани. Собери кристаллы до пяти светлячков: шестой скажет «рой полон»."
+        ]
+      },
+      "where": {
+        "file": "student/artifact.js",
+        "anchor": "export function onCrystal",
+        "place": "above"
+      },
+      "code": "function canJoin(swarm) {\n  return swarm.count < 5;\n}\n\nexport function onCrystal(swarm) {\n  if (canJoin(swarm)) {\n    swarm.count = swarm.count + 1;\n  }\n  return swarm;\n}",
+      "expect": {
+        "ru": "Шестой кристалл гаснет: «рой полон». Карточка «Предел» ✔."
+      },
+      "explain": {
+        "ru": "Помощника зовёшь ты сам внутри `onCrystal`, поэтому без `export`: как `isDanger` внутри `treantPhase`. Граница снова: 4 → 5 можно, 5 → 5 нельзя."
+      },
+      "hints": {
+        "ru": [
+          "Сначала помощник отдельно, выше `onCrystal`: четыре строки с `return swarm.count < 5;`",
+          "`<` или `<=`? Подставь 5: должно получиться «нет».",
+          "`if (canJoin(swarm)) { swarm.count = swarm.count + 1; }` и ниже прежний `return swarm;`"
+        ]
+      },
+      "check": {
+        "type": "run",
+        "file": "student/artifact.js",
+        "fn": "onCrystal",
+        "cases": [
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 4,
+                "power": 2
+              }
+            ],
+            {
+              "name": "Светлячки",
+              "color": "gold",
+              "count": 5,
+              "power": 2
+            }
+          ],
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 5,
+                "power": 2
+              }
+            ],
+            {
+              "name": "Светлячки",
+              "color": "gold",
+              "count": 5,
+              "power": 2
+            }
+          ]
+        ],
+        "hidden": [
+          [
+            [
+              {
+                "name": "Лучи",
+                "color": "blue",
+                "count": 7,
+                "power": 3
+              }
+            ],
+            {
+              "name": "Лучи",
+              "color": "blue",
+              "count": 7,
+              "power": 3
+            }
+          ]
+        ]
+      },
+      "smith": {
+        "ru": "Условие с именем: canJoin решает, брать ли новичка."
+      }
+    },
+    {
+      "id": "burn-treant",
+      "track": "main",
+      "kind": "play",
+      "required": true,
+      "minutes": "78–86",
+      "title": {
+        "ru": "Сожги кору и победи Древня"
+      },
+      "task": {
+        "ru": "Собери рой, подожги кору и добей Древня оружием."
+      },
+      "actions": {
+        "ru": [
+          "Собери кристаллы леса: не меньше трёх светлячков.",
+          "Подойди к Древню: рой жалит, «КОРА ГОРИТ!».",
+          "Бей молотом (3), пока кора горит; отдыхай в кругах света."
+        ]
+      },
+      "expect": {
+        "ru": "Пока кора горит, удары проходят. «Древень побеждён! +80», лес светлеет."
+      },
+      "explain": {
+        "ru": "Без роя Древня не пройти. Укусы медленные, огонь короткий: держись рядом, бей в окно, уходи в свет, когда здоровья мало. Перед ударом Древень поднимает ветви, а на земле наполняется круг: выйди из него — «мимо!». Удар по герою разгоняет рой на секунду."
+      },
+      "hints": {
+        "ru": [
+          "Кристаллы леса на поляне и в чаще; они возвращаются через 25 секунд.",
+          "Кора горит 2,5 секунды после каждого укуса: не отходи дальше роя.",
+          "Из круга света бить нельзя: выйди, ударь, вернись."
+        ]
+      },
+      "check": {
+        "type": "game",
+        "key": "lesson-05.treantDefeated"
+      },
+      "smith": {
+        "ru": "Рой жалит, кора горит, молот добивает."
+      }
+    },
+    {
+      "id": "explain-finish",
+      "track": "main",
+      "kind": "talk",
+      "required": true,
+      "minutes": "86–90",
+      "title": {
+        "ru": "Расскажи, как это работает"
+      },
+      "task": {
+        "ru": "Объясни учителю или соседу, глядя в свой файл."
+      },
+      "actions": {
+        "ru": [
+          "Что лежит в отделениях `swarm`? Как прочитать одно из них?",
+          "Кто вызывает `stingDamage` и что он передаёт в `swarm`?",
+          "Что вернёт `canBurn` при двух светлячках? Почему `canJoin` без `export`?"
+        ]
+      },
+      "expect": {
+        "ru": "Три ответа своими словами, без подсказок панели."
+      },
+      "check": {
+        "type": "self",
+        "label": {
+          "ru": "Рассказал и могу повторить"
+        }
+      },
+      "smith": {
+        "ru": "Объект, точка, функция получает коробку — три слова урока."
+      }
+    },
+    {
+      "id": "on-shake",
+      "track": "side",
+      "kind": "code",
+      "required": false,
+      "title": {
+        "ru": "Древень стряхивает рой: onShake"
+      },
+      "task": {
+        "ru": "Пусть удар Древня по герою стряхивает одного светлячка, но не меньше нуля."
+      },
+      "actions": {
+        "ru": [
+          "Ниже `canBurn` напиши `export function onShake(swarm) {` и закрой `}`.",
+          "Внутри: `if (swarm.count > 0) { swarm.count = swarm.count - 1; }` и `return swarm;`",
+          "Сохрани и дай Древню ударить: «−1 ✦»."
+        ]
+      },
+      "where": {
+        "file": "student/artifact.js",
+        "anchor": "export function canBurn",
+        "place": "below"
+      },
+      "code": "export function onShake(swarm) {\n  if (swarm.count > 0) {\n    swarm.count = swarm.count - 1;\n  }\n  return swarm;\n}",
+      "expect": {
+        "ru": "Удар Древня: светлячки разлетаются, один пропадает, «−1 ✦». При нуле ничего не теряется."
+      },
+      "explain": {
+        "ru": "Та же форма, что у `onCrystal`: изменить отделение и вернуть коробку. Условие внутри бережёт от минуса. Теперь бой строже: каждый пропущенный удар — минус светлячок."
+      },
+      "hints": {
+        "ru": [
+          "Сравни с `onCrystal`: там плюс один, здесь минус один с условием.",
+          "`if (swarm.count > 0) { swarm.count = swarm.count - 1; }`",
+          "В конце `return swarm;` в любом случае, даже если ничего не отняли."
+        ]
+      },
+      "check": {
+        "type": "run",
+        "file": "student/artifact.js",
+        "fn": "onShake",
+        "cases": [
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 3,
+                "power": 2
+              }
+            ],
+            {
+              "name": "Светлячки",
+              "color": "gold",
+              "count": 2,
+              "power": 2
+            }
+          ],
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 0,
+                "power": 2
+              }
+            ],
+            {
+              "name": "Светлячки",
+              "color": "gold",
+              "count": 0,
+              "power": 2
+            }
+          ]
+        ],
+        "hidden": [
+          [
+            [
+              {
+                "name": "Лучи",
+                "color": "blue",
+                "count": 1,
+                "power": 2
+              }
+            ],
+            {
+              "name": "Лучи",
+              "color": "blue",
+              "count": 0,
+              "power": 2
+            }
+          ]
+        ]
+      },
+      "smith": {
+        "ru": "Пропустил удар — потерял светлячка."
+      }
+    },
+    {
+      "id": "enough",
+      "track": "side",
+      "kind": "code",
+      "required": false,
+      "title": {
+        "ru": "Один помощник, два вызова"
+      },
+      "task": {
+        "ru": "Напиши помощника `enough(swarm)` и вызови его в двух местах: внутри `canBurn` и внутри `describe`."
+      },
+      "actions": {
+        "ru": [
+          "Сразу под объектом `swarm`, выше `describe`, напиши `function enough(swarm) { return swarm.count >= 3; }` без `export`.",
+          "В `canBurn` замени сравнение на `return enough(swarm);`.",
+          "В `describe` добавь: если `enough(swarm)` — к подписи приклей `\" · жалят\"`."
+        ]
+      },
+      "where": {
+        "file": "student/artifact.js",
+        "anchor": "export function describe",
+        "place": "above"
+      },
+      "code": "function enough(swarm) {\n  return swarm.count >= 3;\n}\n\nexport function describe(swarm) {\n  if (enough(swarm)) {\n    return swarm.name + \" · светлячков \" + swarm.count + \" · жалят\";\n  }\n  return swarm.name + \" · светлячков \" + swarm.count;\n}\n\nexport function canBurn(swarm) {\n  return enough(swarm);\n}",
+      "expect": {
+        "ru": "Подпись «Светлячки · светлячков 3 · жалят», при двух — без слова. Таблицы «Огонь» и «Подпись» по-прежнему ✔."
+      },
+      "explain": {
+        "ru": "Один вопрос «достаточно ли роя?» задаётся в двух местах. Функцию пишешь один раз и зовёшь везде, где нужен тот же ответ."
+      },
+      "hints": {
+        "ru": [
+          "`enough` отвечает да/нет: `return swarm.count >= 3;`",
+          "Внутри `describe` можно писать `if`: при да — один `return`, иначе — другой.",
+          "Проверь оба места: собери третьего светлячка и посмотри на подпись и на кору."
+        ]
+      },
+      "check": {
+        "type": "file",
+        "file": "student/artifact.js",
+        "rules": [
+          {
+            "defines": "enough",
+            "exported": false,
+            "minCalls": 2
+          }
+        ]
+      },
+      "smith": {
+        "ru": "Один вопрос — одна функция, вызовов сколько угодно."
+      }
+    },
+    {
+      "id": "power-up",
+      "track": "side",
+      "kind": "code",
+      "required": false,
+      "title": {
+        "ru": "Сила укуса: power"
+      },
+      "task": {
+        "ru": "Усиль рой: поменяй `power` и предскажи урон укуса до проверки."
+      },
+      "actions": {
+        "ru": [
+          "В объекте поставь `power: 5`.",
+          "Скажи вслух, сколько будет укус от трёх светлячков. Сохрани и проверь над Древнем."
+        ]
+      },
+      "where": {
+        "file": "student/artifact.js",
+        "anchor": "export const swarm"
+      },
+      "code": "export const swarm = { name: \"Светлячки\", color: \"gold\", count: 2, power: 5 };",
+      "expect": {
+        "ru": "Над Древнем «-15 · рой» от трёх светлячков. Предел силы — 20."
+      },
+      "explain": {
+        "ru": "Формула не изменилась, изменилось число в коробке. Так работают предметы в играх: одна функция, разные объекты."
+      },
+      "hints": {
+        "ru": [
+          "3 × 5 = 15.",
+          "Поставь 100: игра скажет, что применила 20.",
+          "`power: 0` — рой кружит, но не жалит: 3 × 0 = 0."
+        ]
+      },
+      "check": {
+        "type": "value",
+        "file": "student/artifact.js",
+        "name": "swarm",
+        "shape": {
+          "name": "string",
+          "color": "string",
+          "count": "number",
+          "power": "number"
+        },
+        "min": {
+          "power": 3
+        }
+      },
+      "smith": {
+        "ru": "Одна формула — разные коробки."
+      }
+    },
+    {
+      "id": "lightning-debt",
+      "track": "side",
+      "kind": "code",
+      "required": false,
+      "title": {
+        "ru": "Долг кузнецу: молния"
+      },
+      "task": {
+        "ru": "Заказ из урока 03. Найди формулу по таблице и напиши функцию."
+      },
+      "actions": {
+        "ru": [
+          "Открой `student/forge.js`, ниже заказов напиши `export function lightning(metal) {` и закрой `}`.",
+          "Таблица: 1 → 5, 2 → 7, 3 → 9, 10 → 23. На сколько растёт ответ, когда `metal` растёт на 1?",
+          "Сохрани: кузнец проверит заказ."
+        ]
+      },
+      "where": {
+        "file": "student/forge.js",
+        "anchor": "ЗАКАЗЫ КУЗНЕЦА",
+        "place": "below"
+      },
+      "code": "export function lightning(metal) {\n  return metal * 2 + 3;\n}",
+      "expect": {
+        "ru": "Карточка «Молния» ✔, удар оружием бьёт молнией."
+      },
+      "explain": {
+        "ru": "Когда вход растёт на 1, ответ растёт на 2 — в формуле есть `× 2`. `metal × 2` даёт 2, 4, 6, а нужно 5, 7, 9: не хватает 3."
+      },
+      "hints": {
+        "ru": [
+          "Сравни соседние строки таблицы: 5, 7, 9 — шаг 2.",
+          "`metal * 2` даёт 2, 4, 6. Сколько прибавить, чтобы получить 5, 7, 9?",
+          "`return metal * 2 + 3;` Проверь на 10: 20 + 3 = 23."
+        ]
+      },
+      "check": {
+        "type": "run",
+        "file": "student/forge.js",
+        "fn": "lightning",
+        "cases": [
+          [
+            [
+              1
+            ],
+            5
+          ],
+          [
+            [
+              2
+            ],
+            7
+          ],
+          [
+            [
+              3
+            ],
+            9
+          ],
+          [
+            [
+              10
+            ],
+            23
+          ]
+        ],
+        "hidden": [
+          [
+            [
+              7
+            ],
+            17
+          ]
+        ]
+      },
+      "smith": {
+        "ru": "Молния ждёт с урока 03."
+      }
+    },
+    {
+      "id": "home-own-swarm",
+      "track": "home",
+      "kind": "code",
+      "required": false,
+      "title": {
+        "ru": "Свой рой"
+      },
+      "task": {
+        "ru": "Дай рою своё имя, свой цвет и свой предел."
+      },
+      "actions": {
+        "ru": [
+          "Поменяй `name` и `color` в объекте.",
+          "В `canJoin` поставь свой предел вместо 5 и проверь в лесу, на каком кристалле рой полон.",
+          "Верни 5, чтобы карточка «Предел» снова сошлась."
+        ]
+      },
+      "where": {
+        "file": "student/artifact.js",
+        "anchor": "export const swarm"
+      },
+      "expect": {
+        "ru": "Светлячки твоего цвета, подпись с твоим именем."
+      },
+      "explain": {
+        "ru": "Объект описывает вещь. Поменял отделение — поменялась вещь, функции трогать не надо."
+      },
+      "hints": {
+        "ru": [
+          "Цвета: gold, red, blue, green, purple, white, orange, pink, cyan.",
+          "Незнакомый цвет игра не сломает: предупредит и возьмёт gold.",
+          "Предел 3 — рой полон на третьем светлячке."
+        ]
+      },
+      "check": {
+        "type": "file",
+        "file": "student/artifact.js",
+        "rules": [
+          {
+            "notMatches": "name:\\s*\"Светлячки\""
+          },
+          {
+            "matches": "export\\s+const\\s+swarm\\s*="
+          }
+        ]
+      },
+      "smith": {
+        "ru": "Свой рой — своё имя и цвет."
+      }
+    },
+    {
+      "id": "home-on-shake",
+      "track": "home",
+      "kind": "code",
+      "required": false,
+      "title": {
+        "ru": "Древень стряхивает рой"
+      },
+      "task": {
+        "ru": "Если не успел на уроке: `onShake(swarm)` отнимает одного светлячка, но не меньше нуля."
+      },
+      "actions": {
+        "ru": [
+          "Напиши `export function onShake(swarm)` ниже `canBurn`.",
+          "Внутри условие `if (swarm.count > 0)` и минус один, в конце `return swarm;`.",
+          "Проверь в лесу: удар Древня — «−1 ✦»."
+        ]
+      },
+      "where": {
+        "file": "student/artifact.js",
+        "anchor": "export function canBurn",
+        "place": "below"
+      },
+      "expect": {
+        "ru": "После удара Древня светлячков на одного меньше. Таблица «Потеря» ✔."
+      },
+      "hints": {
+        "ru": [
+          "Та же форма, что `onCrystal`, только минус.",
+          "Условие бережёт от минуса: при нуле ничего не отнимай.",
+          "Шаг «Древень стряхивает рой» во вкладке «Для быстрых» показывает код."
+        ]
+      },
+      "check": {
+        "type": "run",
+        "file": "student/artifact.js",
+        "fn": "onShake",
+        "cases": [
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 3,
+                "power": 2
+              }
+            ],
+            {
+              "name": "Светлячки",
+              "color": "gold",
+              "count": 2,
+              "power": 2
+            }
+          ],
+          [
+            [
+              {
+                "name": "Светлячки",
+                "color": "gold",
+                "count": 0,
+                "power": 2
+              }
+            ],
+            {
+              "name": "Светлячки",
+              "color": "gold",
+              "count": 0,
+              "power": 2
+            }
+          ]
+        ],
+        "hidden": [
+          [
+            [
+              {
+                "name": "Лучи",
+                "color": "blue",
+                "count": 1,
+                "power": 2
+              }
+            ],
+            {
+              "name": "Лучи",
+              "color": "blue",
+              "count": 0,
+              "power": 2
+            }
+          ]
+        ]
+      },
+      "smith": {
+        "ru": "Пропустил удар — потерял светлячка."
+      }
+    }
+  ]
+}

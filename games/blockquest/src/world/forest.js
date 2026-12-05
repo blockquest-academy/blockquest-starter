@@ -38,9 +38,21 @@ export const TREANT_HOME = at([21, 10]);
 export const FOREST_SIGN = { x: FOREST_ENTRY.x + 20, y: FOREST_ENTRY.y - 40 };
 // Деревья поляны: редкие стволы, чтобы было где спрятаться, но Древень не застревал.
 export const forestObstacles = [
-  ...[[5, 3], [9, 4], [12, 3], [18, 3], [22, 4], [26, 6], [4, 7], [26, 12], [4, 13], [9, 16], [13, 17], [19, 17], [24, 15], [27, 9], [18, 8], [11, 11]]
+  ...[[5, 3], [9, 6], [12, 3], [18, 3], [22, 4], [26, 6], [4, 7], [26, 12], [4, 13], [9, 16], [13, 17], [19, 17], [24, 15], [27, 9], [18, 8], [11, 11]]
     .map(p => ({ ...at(p), radius: 12, kind: 'tree' })),
   ...[[6, 11], [20, 6], [16, 12], [24, 8]].map(p => ({ ...at(p), radius: 11, kind: 'rock' })),
   ...Object.values(LANTERN_SITES).map(l => ({ x: l.x, y: l.y, radius: 7, kind: 'lantern' })),
 ];
 export const forestTileAt = (col, row) => FOREST_MAP[row]?.[col] ?? '#';
+
+// Урок 05: мастерская на севере поляны, северо-восточнее малого фонаря. Дверь — вход; лампа над дверью светит кругом, Древень туда не заходит.
+export const WORKSHOP = {
+  hut: { x: 320, y: 104 }, door: { x: 320, y: 120 }, bench: { x: 372, y: 130 }, sign: { x: 268, y: 150 }, lamp: { x: 320, y: 110 },
+};
+export const WORKSHOP_LIGHT = 78;
+export const workshopObstacles = [
+  { x: 320, y: 64, radius: 38, kind: 'hut' }, { x: 282, y: 78, radius: 24, kind: 'hut' }, { x: 358, y: 78, radius: 24, kind: 'hut' },
+  { ...WORKSHOP.bench, radius: 10, kind: 'bench' }, { ...WORKSHOP.sign, radius: 6, kind: 'sign' },
+];
+// Кристаллы леса: зовут светлячков в рой. Разбросаны по поляне и чаще, Древень мешает их собирать.
+export const FOREST_CRYSTALS = [[5, 12], [11, 6], [19, 4], [25, 13], [8, 15]].map(at);

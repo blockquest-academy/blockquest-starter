@@ -1,6 +1,6 @@
 {
   "name": "blockquest-academy",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "description": "BlockQuest: Crystal Island — игра и первый урок программирования",
@@ -13,6 +13,7 @@
     "preview": "vite preview --host 127.0.0.1",
     "test": "node --test tests/*.test.js",
     "test:browser": "node scripts/browser-smoke.js",
+    "test:browser:05": "node scripts/browser-lesson-05.js",
     "reset:lesson": "node scripts/reset-lesson.js",
     "student:copy": "node scripts/create-student-copy.js",
     "academy:update": "node scripts/update-academy.js",

@@ -70,16 +70,43 @@ test('без оглушения импульс отнимает здоровье
   g.player.x = g.guardian.x; g.player.y = g.guardian.y + 45; updateGame(g, { pulse: true }, 1 / 60);
   assert.equal(g.guardian.health, 50); assert.equal(g.guardian.stun, 0);
 });
-test('урон касания: guardianDamage обычно, rageDamage в ярости; число урона видно над героем', () => {
+const wait = (g, seconds) => { for (let t = 0; t < seconds - 0.0001; t += 1 / 60) updateGame(g, {}, 1 / 60); };
+test('удар хранителя: сначала замах, потом guardianDamage обычно, rageDamage в ярости; число урона видно над героем', () => {
   const calm = arena({ guardianDamage: 15 });
   calm.player.x = calm.guardian.x - 10; calm.player.y = calm.guardian.y; updateGame(calm, {}, 1 / 60);
+  assert.equal(calm.guardian.attack.phase, 'windup'); assert.equal(calm.player.health, 100, 'на замахе урона нет');
+  wait(calm, 0.7);
   assert.equal(calm.player.health, 85); assert.ok(calm.texts.some(t => t.text === '-15'));
+  assert.ok(calm.player.x < calm.guardian.x - 10, 'герой отлетел от удара'); assert.ok(calm.slams.some(m => m.kind === 'guardian'));
   const angry = arena({ guardianDamage: 15, rageDamage: 30, guardianMood: () => 'rage' });
-  angry.player.x = angry.guardian.x - 10; angry.player.y = angry.guardian.y; updateGame(angry, {}, 1 / 60);
-  assert.equal(angry.player.health, 70); assert.ok(angry.texts.some(t => t.text === '-30'));
+  angry.player.x = angry.guardian.x - 10; angry.player.y = angry.guardian.y; wait(angry, 0.45);
+  assert.equal(angry.player.health, 70, 'в ярости замах короче'); assert.ok(angry.texts.some(t => t.text === '-30'));
   const kind = arena({ guardianDamage: 0 });
-  kind.player.x = kind.guardian.x - 10; kind.player.y = kind.guardian.y; updateGame(kind, {}, 1 / 60);
+  kind.player.x = kind.guardian.x - 10; kind.player.y = kind.guardian.y; wait(kind, 0.7);
   assert.equal(kind.player.health, 100); assert.ok(!kind.texts.some(t => t.text.startsWith('-')));
+});
+test('замах хранителя видно заранее: ушёл из круга — «мимо!», рывок — «увернулся!», оглушение сбивает замах', () => {
+  const away = arena(); away.player.x = away.guardian.x - 10; away.player.y = away.guardian.y; updateGame(away, {}, 1 / 60);
+  const zone = away.guardian.attack.zone; assert.ok(zone.r > away.guardian.radius, 'круг удара шире хранителя');
+  wait(away, 0.35); away.player.x = away.guardian.x - 70; wait(away, 0.4);
+  assert.equal(away.player.health, 100); assert.ok(away.texts.some(t => t.text === 'мимо!'));
+  const dash = arena(); dash.player.x = dash.guardian.x - 10; dash.player.y = dash.guardian.y; updateGame(dash, {}, 1 / 60);
+  wait(dash, 0.5);
+  dash.dashCooldown = 0; updateGame(dash, { up: true, dash: true }, 1 / 60); wait(dash, 0.1);
+  assert.equal(dash.player.health, 100); assert.ok(dash.texts.some(t => t.text === 'увернулся!'));
+  const stun = arena({ pulseDamage: 5 }); stun.player.x = stun.guardian.x - 10; stun.player.y = stun.guardian.y; updateGame(stun, {}, 1 / 60);
+  stun.pulseCooldown = 0; updateGame(stun, { pulse: true }, 1 / 60);
+  assert.equal(stun.guardian.attack, null); assert.ok(stun.texts.some(t => t.text === 'замах сбит!')); wait(stun, 0.5);
+  assert.equal(stun.player.health, 100, 'сбитый замах не бьёт');
+  const stone = arena({ guardianStunnable: false, pulseDamage: 5 }); stone.player.x = stone.guardian.x - 10; stone.player.y = stone.guardian.y; updateGame(stone, {}, 1 / 60);
+  stone.pulseCooldown = 0; updateGame(stone, { pulse: true }, 1 / 60); wait(stone, 0.7);
+  assert.ok(stone.player.health < 100, 'неоглушаемого не сбить: удар доходит');
+});
+test('хранитель не дёргается: пока герой мигает после удара, страж стоит рядом, а не отскакивает каждый кадр', () => {
+  const g = arena(); g.player.x = g.guardian.x - 10; g.player.y = g.guardian.y; g.player.health = 1000;
+  let prev = { x: g.guardian.x, y: g.guardian.y }, jump = 0;
+  for (let i = 0; i < 180; i++) { updateGame(g, {}, 1 / 60); jump = Math.max(jump, Math.hypot(g.guardian.x - prev.x, g.guardian.y - prev.y)); prev = { x: g.guardian.x, y: g.guardian.y }; }
+  assert.ok(g.player.health < 1000); assert.ok(jump < 4, `рывок хранителя за кадр: ${jump}`);
 });
 test('60 здоровья и урон 15: ровно 4 удара, затем секретный кристалл даёт награду один раз', () => {
   const g = arena({ guardianHealth: 60, pulseDamage: 15, guardianReward: 120 });
@@ -106,21 +133,21 @@ test('импульс вдали от хранителя не засчитыва�
   g.player.x = 208; g.player.y = 306; updateGame(g, { pulse: true }, 1 / 60);
   assert.equal(g.guardian.hits, 0);
 });
-test('касание хранителя наносит 20 урона, щит его поглощает, оглушённый не бьёт', () => {
+test('удар хранителя наносит 20 урона, щит его поглощает, оглушённый не бьёт', () => {
   const g = arena();
-  g.player.x = g.guardian.x - 10; g.player.y = g.guardian.y; updateGame(g, {}, 1 / 60);
+  g.player.x = g.guardian.x - 10; g.player.y = g.guardian.y; wait(g, 0.7);
   assert.equal(g.player.health, 80);
   const shielded = arena(); shielded.player.shield = true;
-  shielded.player.x = shielded.guardian.x - 10; shielded.player.y = shielded.guardian.y; updateGame(shielded, {}, 1 / 60);
+  shielded.player.x = shielded.guardian.x - 10; shielded.player.y = shielded.guardian.y; wait(shielded, 0.7);
   assert.equal(shielded.player.health, 100); assert.equal(shielded.player.shield, false);
   const stunned = arena(); stunned.guardian.stun = 5;
-  stunned.player.x = stunned.guardian.x - 10; stunned.player.y = stunned.guardian.y; updateGame(stunned, {}, 1 / 60);
+  stunned.player.x = stunned.guardian.x - 10; stunned.player.y = stunned.guardian.y; wait(stunned, 0.7);
   assert.equal(stunned.player.health, 100);
 });
-test('размер меняет зону касания, хранитель не уходит далеко от логова', () => {
+test('размер меняет зону удара, хранитель не уходит далеко от логова', () => {
   const big = arena({ guardianSize: 3 });
   assert.equal(big.guardian.radius, 39); assert.equal(big.guardian.bodyRadius, 14);
-  big.player.x = big.guardian.x - 45; big.player.y = big.guardian.y; updateGame(big, {}, 1 / 60);
+  big.player.x = big.guardian.x - 45; big.player.y = big.guardian.y; wait(big, 0.7);
   assert.equal(big.player.health, 80);
   const g = arena({}, { monsterSpeed: 5 });
   g.player.x = 208; g.player.y = 306;

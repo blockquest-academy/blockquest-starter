@@ -1,4 +1,4 @@
-import { FOREST_MAP, forestObstacles } from './forest.js';
+import { FOREST_MAP, forestObstacles, workshopObstacles } from './forest.js';
 
 export const TILE = 32;
 export const COLS = 30;
@@ -38,6 +38,11 @@ export const isForgeOpen = () => forgeOpen;
 // Урок 04: за воротами лес — другая карта. Какая область активна, решает игра перед каждым шагом и кадром.
 let area = 'island';
 export function setArea(next) { area = next === 'forest' ? 'forest' : 'island'; }
+// Урок 05: мастерская появляется на поляне леса вместе с student/artifact.js.
+let workshopOpen = false;
+export function setWorkshopOpen(open) { workshopOpen = Boolean(open); }
+export const isWorkshopOpen = () => workshopOpen;
+const forestActive = () => workshopOpen ? [...forestObstacles, ...workshopObstacles] : forestObstacles;
 export const currentArea = () => area;
 export const tileAt = (col, row) => {
   if (area === 'forest') return FOREST_MAP[row]?.[col] ?? '#';
@@ -84,12 +89,12 @@ export function canStand(x, y, radius = 9) {
   for (const [dx, dy] of [[-radius, -radius], [radius, -radius], [-radius, radius], [radius, radius]]) {
     if (terrainAt(x + dx, y + dy) === '#') return false;
   }
-  if (area === 'forest') return !forestObstacles.some(o => Math.hypot(x - o.x, y - o.y) < radius + o.radius);
+  if (area === 'forest') return !forestActive().some(o => Math.hypot(x - o.x, y - o.y) < radius + o.radius);
   if (obstacles.some(o => Math.hypot(x - o.x, y - o.y) < radius + o.radius)) return false;
   return !forgeOpen || !forgeObstacles.some(o => Math.hypot(x - o.x, y - o.y) < radius + o.radius);
 }
 // Препятствия активной области: для отрисовки деревьев и проверки ходов.
-export const activeObstacles = () => area === 'forest' ? forestObstacles : forgeOpen ? [...obstacles, ...forgeObstacles] : obstacles;
+export const activeObstacles = () => area === 'forest' ? forestActive() : forgeOpen ? [...obstacles, ...forgeObstacles] : obstacles;
 
 export function moveBody(body, dx, dy) {
   if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;

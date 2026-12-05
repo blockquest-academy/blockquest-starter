@@ -1,11 +1,13 @@
-import { spawn, portal, crystalSpawns, monsterSpawns, beetleSpawns, moveBody, FORGE_SITE, setForgeOpen, inForgeYard, setArea } from '../world/island.js';
-import { FOREST_ENTRY, FOREST_EXIT_X } from '../world/forest.js';
+import { spawn, portal, crystalSpawns, monsterSpawns, beetleSpawns, moveBody, FORGE_SITE, setForgeOpen, inForgeYard, setArea, setWorkshopOpen } from '../world/island.js';
+import { FOREST_ENTRY, FOREST_EXIT_X, WORKSHOP, WORKSHOP_LIGHT, FOREST_CRYSTALS } from '../world/forest.js';
+import { validateArtifact, labelFor, joinFor, shakeFor, stingFor, burnFor, colorOf, SWARM_MAX, STING_RANGE, STING_INTERVAL, BURN_TIME, CRYSTAL_RESPAWN, CRYSTAL_REWARD } from './artifact.js';
 import { validateForest, lanternsFrom, inLight, lanternLighting, PHASE_STATS, PHASE_LABEL, TREANT, spawnTreant, phaseFor, saysFor } from './forest.js';
 import { validateConfig } from './config.js';
 import { validateGuardian, spawnGuardian, GUARDIAN_DEFAULTS } from './guardian.js';
 import { validateMonsters } from './monsters.js';
 import { validateForge, WEAPONS, PULSE_STATS, FORGING_TIME, explainCall, describeShort } from './forge.js';
 import { SPIDER, spawnSpider, spiderDamage } from './spider.js';
+import { ATTACKS, KNOCK_TIME, beginAttack, tickAttack, aiming, inZone, shove, tickShove } from './attack.js';
 
 export function createGame(rawConfig, crystalRule) {
   const { config, warnings } = validateConfig(rawConfig);
@@ -13,14 +15,14 @@ export function createGame(rawConfig, crystalRule) {
     config, warnings, crystalRule, ruleWarning: '',
     reward: { used: false, action: null, at: null, fromStart: true, count: 0 },
     status: 'ready', time: 0, score: 0, collected: 0,
-    player: { ...spawn, radius: 9, health: config.playerHealth, shield: false, shieldRewardId: null, invincible: 0, facing: 1, moving: false, webbed: 0 },
+    player: { ...spawn, radius: 9, health: config.playerHealth, shield: false, shieldRewardId: null, invincible: 0, facing: 1, moving: false, webbed: 0, knock: null },
     monsters: [
       ...monsterSpawns.map((p, id) => ({ ...p, home: { ...p }, id, type: 'slime', radius: 10, stun: 0, phase: id * 1.7, health: null, maxHealth: null, dead: false, respawn: 0 })),
       ...beetleSpawns.map((p, index) => ({ ...p, home: { ...p }, id: monsterSpawns.length + index, type: 'beetle', radius: 11, stun: 0, phase: (monsterSpawns.length + index) * 1.7, health: null, maxHealth: null, dead: false, respawn: 0 })),
     ],
     crystals: crystalSpawns.map((p, id) => ({ ...p, id, taken: false })),
     particles: [], texts: [], events: [], pulse: 0, pulseCooldown: 0, dashCooldown: 0, dashTime: 0,
-    dashDirection: { x: 1, y: 0 }, shake: 0, damageFlash: 0,
+    dashDirection: { x: 1, y: 0 }, shake: 0, damageFlash: 0, slams: [],
     guardian: null, guardianSettings: null, guardianWarnings: [], guardianMood: null, moodWarning: '', secret: null,
     monsterSettings: null, monsterWarnings: [],
     // Урок 03: оружие из кузницы, кузнец, манекен и очередь проверок заказов.
@@ -29,6 +31,8 @@ export function createGame(rawConfig, crystalRule) {
     spider: null, webs: [], gateKey: false,
     // Урок 04: лес за воротами — отдельная область; фонари, Древень и его фаза по функции ученика.
     area: 'island', forestModule: null, forestSettings: null, forestWarnings: [], forestFunctions: null, lanterns: [], treant: null, phaseWarning: '', gateOpen: false, forestGlow: 0, forestVisits: 0,
+    // Урок 05: мастерская в лесу, кристаллы леса и рой светлячков — объект ученика. Древень урока 05 в коре: её жжёт только рой.
+    artifactModule: null, artifactSettings: null, artifactStatus: 'missing', artifactWarnings: [], artifactFunctions: null, workshop: null, forestCrystals: [], swarm: null, swarmReceived: false, swarmWarning: '', inWorkshop: false, workshopVisits: 0, safeTime: 0, safeReported: false,
   };
 }
 
@@ -39,6 +43,7 @@ export function restartGame(game) {
   if (game.forgeSettings) { setForge(next, game.forgeModule); Object.assign(next, { weapon: game.weapon, weaponsReceived: game.weaponsReceived, lightning: game.lightning, rack: { ...game.rack }, gateKey: game.gateKey }); next.smith.says = game.smith.says; }
   // Новая попытка из леса начинается у входа в лес: до Древня не нужно идти через весь остров.
   if (game.forestSettings) { setForest(next, game.forestModule); if (game.area === 'forest') enterForest(next, { quiet: true }); }
+  if (game.workshop) { setArtifact(next, game.artifactModule); next.swarmReceived = game.swarmReceived; }
   return next;
 }
 // Урок 03: каждое сохранение student/forge.js перековывает оружие и открывает тропу к кузнице.
@@ -230,6 +235,17 @@ export function applyConfig(game, raw) {
   return changes;
 }
 
+// Осколки: side = −1 или 1 — веером вверх в эту сторону (искры и щепки от коры летят к герою);
+// side = 0 — разлетаются по ширине spread и падают (пыль удара, отвалившиеся пластины коры).
+function chips(game, x, y, side, color, count, size, spread) {
+  for (let i = 0; i < count; i++) {
+    const u = count > 1 ? i / (count - 1) - 0.5 : 0, speed = 50 + (i % 3) * 30;
+    if (side) {
+      const a = (side > 0 ? -0.6 : Math.PI + 0.6) + u * 1.6;
+      game.particles.push({ x, y, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed - 30, life: 0.7, color, size });
+    } else game.particles.push({ x: x + u * spread, y, vx: u * 70, vy: -30 - (i % 2) * 25, life: 0.8, color, size });
+  }
+}
 function burst(game, x, y, color, count = 12) {
   for (let i = 0; i < count; i++) {
     const a = i / count * Math.PI * 2;
@@ -250,8 +266,9 @@ export function collectCrystal(game, crystal) {
   if (game.collected === game.config.crystalsToWin) game.events.push('portal');
 }
 
+// Вернёт true, если удар достал героя (щит тоже считается: он принял удар).
 export function damagePlayer(game, amount) {
-  if (game.status !== 'playing' || game.player.invincible > 0 || game.dashTime > 0) return;
+  if (game.status !== 'playing' || game.player.invincible > 0 || game.dashTime > 0) return false;
   if (game.player.shield) {
     game.player.shield = false;
     game.player.invincible = 1.2;
@@ -259,7 +276,7 @@ export function damagePlayer(game, amount) {
     game.texts.push({ x: game.player.x, y: game.player.y - 50, text: 'Щит принял удар', life: 1.5, color: '#a3eaff' });
     game.events.push({ type: 'shield-break', rewardId: game.player.shieldRewardId });
     game.player.shieldRewardId = null;
-    return;
+    return true;
   }
   game.player.health = Math.max(0, game.player.health - amount);
   game.player.invincible = 1.2;
@@ -268,6 +285,31 @@ export function damagePlayer(game, amount) {
   burst(game, game.player.x, game.player.y, '#ff967e', 8);
   game.events.push('damage');
   if (game.player.health === 0) { game.status = 'lost'; game.events.push('lost'); }
+  return true;
+}
+// Удар отбрасывает героя плавно: скорость гаснет за 0,2 секунды, деревья и вода не пропускают.
+function knockHero(game, from, push) {
+  const p = game.player, d = distance(p, from) || 1, v = push * 2 / KNOCK_TIME;
+  p.knock = { x: (p.x - from.x) / d * v, y: (p.y - from.y) / d * v, t: KNOCK_TIME };
+}
+// Удар босса по герою: урон, число над героем, отлёт. Вернёт true, если удар достал.
+function strikeHero(game, from, amount, push, color) {
+  const p = game.player, before = p.health;
+  if (!damagePlayer(game, amount)) return false;
+  knockHero(game, from, push);
+  if (p.health < before) game.texts.push({ x: p.x, y: p.y - 46, text: `-${before - p.health}`, life: 1.1, color });
+  return true;
+}
+// Удар прошёл рядом с героем: «мимо!», а если спас рывок — «увернулся!». Далёкий промах молчит.
+function missNear(game, zone, dodged) {
+  const p = game.player;
+  if (distance(p, zone) >= zone.r + 50) return;
+  game.texts.push({ x: p.x, y: p.y - 50, text: dodged ? 'увернулся!' : 'мимо!', life: 1, color: dodged ? '#e6ffc8' : '#e8eedc' });
+  game.events.push('boss-miss');
+}
+// След удара на земле: волна, трещины или следы клыков. Рисуется в своей области и тает.
+function slamMark(game, kind, zone) {
+  game.slams.push({ kind, x: zone.x, y: zone.y, r: zone.r, life: 0.6, max: 0.6, area: game.area });
 }
 
 export function updateGame(game, input, delta) {
@@ -287,6 +329,7 @@ function stepGame(game, input, dt) {
   const p = game.player;
   p.invincible = Math.max(0, p.invincible - dt);
   p.webbed = Math.max(0, p.webbed - dt);
+  if (p.knock) { const step = Math.min(dt, p.knock.t), k = (p.knock.t - step / 2) / KNOCK_TIME; moveBody(p, p.knock.x * k * step, p.knock.y * k * step); p.knock.t -= step; if (p.knock.t <= 0) p.knock = null; }
   let x = Number(input.right || false) - Number(input.left || false);
   let y = Number(input.down || false) - Number(input.up || false);
   const magnitude = Math.hypot(x, y);
@@ -318,8 +361,7 @@ function stepGame(game, input, dt) {
     else {
       for (const m of game.monsters) if (!m.dead && distance(p, m) < stats.reach) {
         m.stun = 2.2 * stats.stun;
-        const d = distance(p, m) || 1;
-        moveBody(m, (m.x - p.x) / d * stats.push, (m.y - p.y) / d * stats.push);
+        shove(m, p, stats.push);
         burst(game, m.x, m.y, '#d9ffae', 6);
         if (m.maxHealth) hurtMonster(game, m);
       }
@@ -341,9 +383,11 @@ function stepGame(game, input, dt) {
   for (const m of game.monsters) {
     if (m.dead) {
       m.respawn -= dt;
-      if (m.respawn <= 0) Object.assign(m, { dead: false, x: m.home.x, y: m.home.y, health: m.maxHealth, stun: 1 });
+      if (m.respawn <= 0) Object.assign(m, { dead: false, x: m.home.x, y: m.home.y, health: m.maxHealth, stun: 1, shove: null });
       continue;
     }
+    tickShove(m, dt, moveBody);
+    m.squash = Math.max(0, (m.squash ?? 0) - dt);
     m.stun = Math.max(0, m.stun - dt);
     if (m.stun > 0) continue;
     const d = distance(p, m);
@@ -356,15 +400,15 @@ function stepGame(game, input, dt) {
       y: m.home.y + Math.sin(game.time * 0.7 + m.phase) * 32,
     };
     const td = distance(m, target);
-    if (td > 3) {
+    // Вплотную к герою слизень не лезет на него, а ждёт: касание и так ранит.
+    if (td > 3 && !(chasing && td < p.radius + m.radius)) {
       const typeSpeed = m.type === 'beetle' ? 1.4 : 1;
       const s = game.config.monsterSpeed * typeSpeed * 60 * (chasing ? 0.8 : 0.32) * dt;
       moveBody(m, (target.x - m.x) / td * s, (target.y - m.y) / td * s);
     }
-    if (!truce && distance(p, m) < p.radius + m.radius + 2) {
-      damagePlayer(game, 20);
-      const nd = distance(p, m) || 1;
-      moveBody(m, (m.x - p.x) / nd * 18, (m.y - p.y) / nd * 18);
+    // Касание ранит. Слизень плюхается и отскакивает плавно, герой отлетает; пока герой мигает, никто не дёргается.
+    if (!truce && distance(p, m) < p.radius + m.radius + 2 && damagePlayer(game, 20)) {
+      shove(m, p, 20, 0.25); knockHero(game, m, 14); m.squash = 0.3;
     }
   }
   updateGuardian(game, dt);
@@ -379,11 +423,14 @@ function stepGame(game, input, dt) {
 }
 function updateEffects(game, dt) {
   for (const part of game.particles) {
-    part.x += part.vx * dt; part.y += part.vy * dt; part.vy += 55 * dt; part.life -= dt;
+    part.x += part.vx * dt; part.y += part.vy * dt; part.vy += (part.float ? -12 : 55) * dt; part.life -= dt;
   }
   game.particles = game.particles.filter(part => part.life > 0);
   for (const label of game.texts) { label.y -= dt * 22; label.life -= dt; }
   game.texts = game.texts.filter(label => label.life > 0);
+  for (const mark of game.slams) mark.life -= dt;
+  game.slams = game.slams.filter(mark => mark.life > 0);
+  updateSwarm(game, dt);
 }
 
 // Манекен у кузницы не бьёт в ответ: удар по нему вызывает функцию ученика onHit и показывает её ответ.
@@ -447,8 +494,12 @@ function hitGuardian(game, stats = PULSE_STATS) {
   game.pulseHits.push({ x: g.x, y: g.y - 22 * g.size });
   g.health = Math.max(0, g.health - damage); g.hits++; g.flash = 0.2;
   g.stun = game.guardianSettings.guardianStunnable ? (g.rage ? 0.5 : 0.9) * stats.stun : 0;
-  const d = distance(p, g) || 1, push = 24 * stats.push / PULSE_STATS.push;
-  moveGuardian(g, (g.x - p.x) / d * push, (g.y - p.y) / d * push);
+  // Оглушение сбивает замах: удар в нужный момент спасает. Неоглушаемый хранитель доводит удар до конца.
+  if (g.stun > 0 && g.attack) {
+    if (g.attack.phase === 'windup') game.texts.push({ x: g.x, y: g.y - 40 * g.size - 28, text: 'замах сбит!', life: 1.2, color: '#f6e2a3' });
+    g.attack = null; g.attackCooldown = 0.3;
+  }
+  shove(g, p, 24 * stats.push / PULSE_STATS.push);
   burst(game, g.x, g.y - 20 * g.size, '#ffd27a', 10);
   game.texts.push({ x: g.x, y: g.y - 40 * g.size - 12, text: damage ? `-${damage}` : '0 урона', life: 1.2, color: damage ? '#ffb27a' : '#d8dccf' });
   game.events.push({ type: 'guardian-hit', hits: g.hits, health: g.health });
@@ -471,25 +522,42 @@ function updateGuardian(game, dt) {
     const healed = Math.min(Math.floor(g.regenPool), g.maxHealth - g.health);
     if (healed > 0) { g.health += healed; g.regenPool -= healed; checkGuardianMood(game); }
   } else g.regenPool = 0;
+  tickShove(g, dt, moveGuardian);
+  g.attackCooldown = Math.max(0, (g.attackCooldown ?? 0) - dt);
   g.stun = Math.max(0, g.stun - dt);
   if (g.stun > 0) return;
   // Хранитель защищает своё логово: преследует рядом с ним и возвращается обратно.
   g.chasing = distance(p, g) < 130 && distance(p, g.home) < 190;
+  if (g.attack) { guardianAttack(game, g, dt); return; }
   const target = g.chasing ? p : { x: g.home.x + Math.cos(game.time * 0.5 + g.phase) * 24, y: g.home.y + Math.sin(game.time * 0.5 + g.phase) * 18 };
-  const td = distance(g, target);
-  if (td > 3) {
+  const td = distance(g, target), reach = p.radius + g.radius;
+  if (td > 3 && !(g.chasing && td < reach)) {
     const s = game.config.monsterSpeed * 0.75 * (g.rage ? 1.7 : 1) * 60 * (g.chasing ? 0.8 : 0.3) * dt;
     moveGuardian(g, (target.x - g.x) / td * s, (target.y - g.y) / td * s);
   }
-  if (distance(p, g) < p.radius + g.radius + 2) {
-    // Урон касания задаёт ученик: обычный guardianDamage или rageDamage в ярости.
-    const damage = g.rage ? game.guardianSettings.rageDamage : game.guardianSettings.guardianDamage;
-    const before = p.health;
-    damagePlayer(game, damage);
-    if (p.health < before) game.texts.push({ x: p.x, y: p.y - 46, text: `-${before - p.health}`, life: 1.1, color: g.rage ? '#ff8f7a' : '#ffc0a8' });
-    const nd = distance(p, g) || 1;
-    moveGuardian(g, (g.x - p.x) / nd * 18, (g.y - p.y) / nd * 18);
+  // Подошёл вплотную — замах: подпрыгивает, поднимает кулаки и бьёт о землю. Круг показывает, куда дойдёт волна.
+  if (g.chasing && g.attackCooldown === 0 && distance(p, g) < reach + 10) {
+    beginAttack(g, g.rage ? ATTACKS.guardianRage : ATTACKS.guardian, guardianZone(g, p));
+    game.events.push('guardian-windup');
   }
+}
+const guardianZone = (g, p) => {
+  const d = distance(p, g) || 1, lean = Math.min(10, d * 0.5);
+  return { x: g.x + (p.x - g.x) / d * lean, y: g.y + (p.y - g.y) / d * lean, r: g.radius + 26 };
+};
+// Удар о землю: урон задаёт ученик — guardianDamage обычно, rageDamage в ярости.
+function guardianAttack(game, g, dt) {
+  const p = game.player, a = g.attack;
+  if (aiming(a)) a.zone = guardianZone(g, p);
+  if (tickAttack(g, dt) !== 'strike') return;
+  game.shake = Math.max(game.shake, 0.12);
+  slamMark(game, 'guardian', a.zone);
+  const palette = { stone: '#9a9ab8', red: '#c0605a', blue: '#6d8fd0', green: '#6db07a', gold: '#d4b15a', purple: '#9a6dc0' };
+  burst(game, a.zone.x, a.zone.y, g.rage ? '#ff9a7a' : palette[g.color] ?? '#b8b2a0', 14);
+  game.events.push('guardian-slam');
+  const inside = inZone(a.zone, p);
+  if (inside && game.dashTime === 0) strikeHero(game, g, g.rage ? game.guardianSettings.rageDamage : game.guardianSettings.guardianDamage, a.style.push, g.rage ? '#ff8f7a' : '#ffc0a8');
+  else missNear(game, a.zone, game.dashTime > 0);
 }
 
 // Паук у ворот: панцирь режет урон меча вдвое, оглушается коротко, рвётся к герою рывком и плюётся паутиной.
@@ -499,9 +567,10 @@ function hitSpider(game, stats) {
   const raw = pulseDamage(game), weapon = game.pulseWeapon, damage = spiderDamage(raw, weapon);
   game.pulseHits.push({ x: s.x, y: s.y - 14 });
   s.health = Math.max(0, s.health - damage); s.hits++; s.flash = 0.2;
-  s.stun = (weapon === 'hammer' ? 0.8 : 0.4) * stats.stun; s.lunge = 0;
-  const d = distance(p, s) || 1, push = 18 * stats.push / PULSE_STATS.push;
-  moveGuardian(s, (s.x - p.x) / d * push, (s.y - p.y) / d * push);
+  // Удар всегда оглушает паука: сбивает и присед перед рывком, и укус на дыбах.
+  if (s.attack?.phase === 'windup' || s.crouch > 0) game.texts.push({ x: s.x, y: s.y - 60, text: 'укус сбит!', life: 1.2, color: '#f6e2a3' });
+  s.stun = (weapon === 'hammer' ? 0.8 : 0.4) * stats.stun; s.lunge = 0; s.crouch = 0; s.attack = null;
+  shove(s, p, 18 * stats.push / PULSE_STATS.push);
   burst(game, s.x, s.y - 12, '#c9a6ff', 10);
   const glanced = damage < raw;
   game.texts.push({ x: s.x, y: s.y - 44, text: damage ? `-${damage}${glanced ? ' · панцирь' : ''}` : 'панцирь', life: 1.2, color: glanced ? '#d8dccf' : '#ffb27a' });
@@ -523,29 +592,38 @@ function updateSpider(game, dt) {
   if (s.defeated) {
     // Паук возвращается к воротам через 25 секунд: бой можно повторить с другим оружием.
     s.respawn -= dt;
-    if (s.respawn <= 0) Object.assign(s, { defeated: false, health: s.maxHealth, hits: 0, x: s.home.x, y: s.home.y, stun: 1, lungeCooldown: 1.5, webCooldown: 3 });
+    if (s.respawn <= 0) Object.assign(s, { defeated: false, health: s.maxHealth, hits: 0, x: s.home.x, y: s.home.y, stun: 1, lungeCooldown: 1.5, webCooldown: 3, attack: null, crouch: 0, shove: null });
     return;
   }
   s.flash = Math.max(0, s.flash - dt); s.lungeCooldown = Math.max(0, s.lungeCooldown - dt); s.webCooldown = Math.max(0, s.webCooldown - dt);
+  s.attackCooldown = Math.max(0, (s.attackCooldown ?? 0) - dt);
+  tickShove(s, dt, moveGuardian);
   s.stun = Math.max(0, s.stun - dt);
   if (s.stun > 0) return;
-  const d = distance(p, s);
+  const d = distance(p, s), bite = p.radius + s.radius + 12;
   s.chasing = d < SPIDER.sight && distance(p, s.home) < SPIDER.territory + 40;
-  if (s.chasing && Math.abs(p.x - s.x) > 4) s.facing = p.x > s.x ? 1 : -1;
-  if (s.lunge > 0) {
+  if (s.chasing && !s.lunge && Math.abs(p.x - s.x) > 4) s.facing = p.x > s.x ? 1 : -1;
+  if (s.attack) spiderBite(game, s, dt);
+  else if (s.crouch > 0) {
+    // Присел и прицелился: рывок летит туда, где герой стоял в конце приседа.
+    s.crouch = Math.max(0, s.crouch - dt);
+    if (s.crouch === 0) { s.lunge = SPIDER.lungeTime; s.lungeDirection = { x: (p.x - s.x) / (d || 1), y: (p.y - s.y) / (d || 1) }; }
+  } else if (s.lunge > 0) {
     s.lunge = Math.max(0, s.lunge - dt);
     const v = game.config.monsterSpeed * SPIDER.lungeSpeed * 60 * dt;
     moveGuardian(s, s.lungeDirection.x * v, s.lungeDirection.y * v);
+    // Рывок долетел до героя — кусает сразу: присед и был замахом.
+    if (distance(p, s) < bite) { s.lunge = 0; beginAttack(s, { ...ATTACKS.spider, windup: 0.06 }, spiderZone(s, p)); }
   } else if (s.chasing) {
-    if (s.lungeCooldown === 0 && d < SPIDER.lungeRange && d > 30) {
-      s.lunge = SPIDER.lungeTime; s.lungeCooldown = SPIDER.lungeCooldown;
-      s.lungeDirection = { x: (p.x - s.x) / d, y: (p.y - s.y) / d };
+    if (s.attackCooldown === 0 && d < bite) { beginAttack(s, ATTACKS.spider, spiderZone(s, p)); game.events.push('spider-rear'); }
+    else if (s.lungeCooldown === 0 && d < SPIDER.lungeRange && d > 60) {
+      s.crouch = ATTACKS.spider.crouch; s.lungeCooldown = SPIDER.lungeCooldown;
       game.events.push('spider-lunge');
     } else {
       const v = game.config.monsterSpeed * 1.1 * 60 * 0.8 * dt;
-      if (d > 3) moveGuardian(s, (p.x - s.x) / d * v, (p.y - s.y) / d * v);
+      if (d > p.radius + s.radius) moveGuardian(s, (p.x - s.x) / d * v, (p.y - s.y) / d * v);
     }
-    if (s.webCooldown === 0 && d < SPIDER.webRange && d > 60) {
+    if (s.webCooldown === 0 && d < SPIDER.webRange && d > 60 && !s.crouch) {
       s.webCooldown = SPIDER.webCooldown;
       game.webs.push({ x: s.x, y: s.y - 10, vx: (p.x - s.x) / d * SPIDER.webSpeed, vy: (p.y - 10 - s.y) / d * SPIDER.webSpeed, life: 1.4 });
       game.events.push('web');
@@ -554,13 +632,6 @@ function updateSpider(game, dt) {
     const target = { x: s.home.x + Math.cos(game.time * 0.7 + s.phase) * 30, y: s.home.y + Math.sin(game.time * 0.9 + s.phase) * 22 };
     const td = distance(s, target);
     if (td > 3) { const v = game.config.monsterSpeed * 60 * 0.3 * dt; moveGuardian(s, (target.x - s.x) / td * v, (target.y - s.y) / td * v); }
-  }
-  if (distance(p, s) < p.radius + s.radius + 2) {
-    const before = p.health;
-    damagePlayer(game, SPIDER.damage);
-    if (p.health < before) game.texts.push({ x: p.x, y: p.y - 46, text: `-${before - p.health}`, life: 1.1, color: '#d9b8ff' });
-    const nd = distance(p, s) || 1;
-    moveGuardian(s, (s.x - p.x) / nd * 22, (s.y - p.y) / nd * 22);
   }
   for (const web of game.webs) {
     web.x += web.vx * dt; web.y += web.vy * dt; web.life -= dt;
@@ -572,6 +643,25 @@ function updateSpider(game, dt) {
     }
   }
   game.webs = game.webs.filter(web => web.life > 0);
+}
+
+const spiderZone = (s, p) => {
+  const d = distance(p, s) || 1, lean = Math.min(14, d * 0.6);
+  return { x: s.x + (p.x - s.x) / d * lean, y: s.y + (p.y - s.y) / d * lean, r: 24 };
+};
+// Укус: встал на дыбы, щёлкнул клыками и отбегает назад — паук бьёт и уходит, а не толкается.
+function spiderBite(game, s, dt) {
+  const p = game.player, a = s.attack;
+  if (aiming(a)) a.zone = spiderZone(s, p);
+  if (a.phase === 'recover') {
+    const d = distance(p, s) || 1, v = 110 * dt * (1 - a.t / a.recover);
+    moveGuardian(s, (s.x - p.x) / d * v, (s.y - p.y) / d * v);
+  }
+  if (tickAttack(s, dt) !== 'strike') return;
+  game.events.push('spider-bite');
+  const inside = inZone(a.zone, p);
+  if (inside && game.dashTime === 0) { if (strikeHero(game, s, SPIDER.damage, a.style.push, '#d9b8ff')) slamMark(game, 'bite', { x: p.x, y: p.y, r: 16 }); }
+  else missNear(game, a.zone, game.dashTime > 0);
 }
 
 // Урок 04: лес. Сохранение student/forest.js зажигает фонари и открывает ворота; Древень ждёт на поляне.
@@ -588,26 +678,159 @@ export function setForest(game, raw) {
 }
 export function removeForest(game) {
   if (game.area === 'forest') leaveForest(game, { quiet: true });
+  removeArtifact(game);
   Object.assign(game, { forestModule: null, forestSettings: null, forestWarnings: [], forestFunctions: null, lanterns: [], treant: null, phaseWarning: '', gateOpen: false, forestGlow: 0 });
   if (game.forgeSettings) game.spider ??= spawnSpider();
 }
 export function enterForest(game, { quiet = false } = {}) {
   game.area = 'forest'; setArea('forest');
   Object.assign(game.player, { x: FOREST_ENTRY.x, y: FOREST_ENTRY.y, facing: 1, webbed: 0 });
-  game.webs = []; game.pulse = 0; game.dashTime = 0;
-  if (game.treant) Object.assign(game.treant, { chasing: false, waiting: false });
+  game.webs = []; game.pulse = 0; game.dashTime = 0; game.player.knock = null;
+  game.safeTime = 0; game.safeReported = false; game.inWorkshop = false;
+  if (game.treant) Object.assign(game.treant, { chasing: false, waiting: false, attack: null, shove: null });
   if (quiet) return;
   game.forestVisits++;
   game.texts.push({ x: FOREST_ENTRY.x + 70, y: FOREST_ENTRY.y - 44, text: 'Лес. Спасение — в свете фонарей', life: 3, color: '#dff5c8' });
   game.events.push('forest-enter');
 }
 export function leaveForest(game, { quiet = false } = {}) {
-  game.area = 'island'; setArea('island');
-  if (game.treant) Object.assign(game.treant, { chasing: false, waiting: false });
+  game.area = 'island'; setArea('island'); game.player.knock = null;
+  if (game.treant) Object.assign(game.treant, { chasing: false, waiting: false, attack: null, shove: null });
   Object.assign(game.player, { x: FORGE_SITE.gate.x - 48, y: FORGE_SITE.gate.y + 6, facing: -1 });
   if (!quiet) game.events.push('forest-leave');
 }
-export const playerInLight = game => game.area === 'forest' && inLight(game.lanterns, game.player);
+export const playerInLight = game => game.area === 'forest' && inLight(activeLights(game), game.player);
+// Свет леса: три фонаря и, в уроке 05, лампа мастерской. В свете Древень не нападает и из света не бьют.
+export const activeLights = game => game.workshop ? [...game.lanterns, game.workshop.light] : game.lanterns;
+
+// Урок 05: мастерская. Сохранение student/artifact.js собирает рой заново по объекту ученика; Древень обрастает корой.
+export function setArtifact(game, raw) {
+  const { settings, status, warnings, errors } = validateArtifact(raw);
+  const artifactFunctions = Object.fromEntries(Object.entries(raw || {}).filter(([, value]) => typeof value === 'function'));
+  Object.assign(game, { artifactModule: raw, artifactSettings: settings, artifactStatus: status, artifactWarnings: warnings, artifactFunctions, swarmWarning: '' });
+  game.workshop ??= { ...WORKSHOP, light: { key: 'workshop', ...WORKSHOP.lamp, radius: WORKSHOP_LIGHT, name: 'Лампа мастерской' } };
+  setWorkshopOpen(true);
+  if (!game.forestCrystals.length) game.forestCrystals = FOREST_CRYSTALS.map((p, id) => ({ ...p, id, taken: false, respawn: 0 }));
+  if (game.treant) { game.treant.bark = true; game.treant.burning ??= 0; game.treant.barkFlash ??= 0; }
+  game.swarm = settings ? { item: { ...settings }, max: SWARM_MAX, label: '', flights: [], stingTimer: STING_INTERVAL, dart: 0, scatter: 0, lastSting: 0 } : null;
+  if (!game.swarm) game.swarmReceived = false;
+  relabelSwarm(game);
+  return { warnings, errors, status };
+}
+export function removeArtifact(game) {
+  Object.assign(game, { artifactModule: null, artifactSettings: null, artifactStatus: 'missing', artifactWarnings: [], artifactFunctions: null, workshop: null, forestCrystals: [], swarm: null, swarmReceived: false, swarmWarning: '', inWorkshop: false });
+  if (game.treant) { game.treant.bark = false; game.treant.burning = 0; }
+  setWorkshopOpen(false);
+}
+function relabelSwarm(game) {
+  const s = game.swarm; if (!s) return;
+  const { text, warning } = labelFor(game.artifactFunctions, s.item);
+  s.label = text; if (warning) game.swarmWarning = warning;
+}
+export const swarmActive = game => Boolean(game.swarm && game.swarmReceived);
+// Герой зашёл в мастерскую: банка со светлячками на верстаке открывается, рой летит к герою. Без объекта банка пуста.
+export function enterWorkshop(game) {
+  game.workshopVisits++;
+  const door = WORKSHOP.door;
+  if (!game.swarm) {
+    game.texts.push({ x: door.x, y: door.y - 60, text: 'Банка пуста: напиши объект swarm', life: 2.4, color: '#f3dcae' });
+    game.events.push({ type: 'workshop-enter', swarm: false });
+    return;
+  }
+  if (!game.swarmReceived) {
+    game.swarmReceived = true;
+    const [color] = colorOf(game.swarm.item.color);
+    burst(game, WORKSHOP.bench.x, WORKSHOP.bench.y - 20, color, 30);
+    for (let i = 0; i < game.swarm.item.count; i++) game.swarm.flights.push({ x: WORKSHOP.bench.x, y: WORKSHOP.bench.y - 22, t: -i * 0.12, duration: 0.8, color });
+    game.texts.push({ x: door.x, y: door.y - 60, text: `${game.swarm.item.name} — твои!`, life: 2.4, color });
+    game.events.push({ type: 'swarm-received', name: game.swarm.item.name, count: game.swarm.item.count });
+  }
+  game.events.push({ type: 'workshop-enter', swarm: true });
+}
+function takeForestCrystal(game, crystal) {
+  crystal.taken = true; crystal.respawn = CRYSTAL_RESPAWN;
+  game.score += CRYSTAL_REWARD;
+  burst(game, crystal.x, crystal.y, '#a4ffdf');
+  game.texts.push({ x: crystal.x, y: crystal.y - 20, text: `+${CRYSTAL_REWARD}`, life: 1.1, color: '#c5ffe8' });
+  game.events.push({ type: 'forest-crystal', id: crystal.id });
+  joinSwarm(game, crystal);
+}
+// Кристалл леса зовёт onCrystal(swarm): новый светлячок летит от кристалла к герою. Предел ставит ученик; запасной — игра.
+export function joinSwarm(game, source) {
+  if (!swarmActive(game)) return;
+  const s = game.swarm, p = game.player, before = s.item.count;
+  const result = joinFor(game.artifactFunctions, s.item);
+  if (result.missing) {
+    game.swarmWarning = 'Рой не растёт: игра ждёт функцию onCrystal(swarm) в student/artifact.js.';
+    game.texts.push({ x: p.x, y: p.y - 56, text: 'нужна onCrystal', life: 1.3, color: '#d8dccf' });
+    game.events.push({ type: 'swarm-join', count: before, changed: false, missing: true });
+    return;
+  }
+  if (result.warning) { game.swarmWarning = result.warning; game.events.push({ type: 'swarm-join', count: before, changed: false, failed: true }); return; }
+  game.swarmWarning = '';
+  s.item = result.item;
+  const [color] = colorOf(s.item.color);
+  if (result.changed) {
+    s.flights.push({ x: source.x, y: source.y - 15, t: 0, duration: 0.7, color });
+    game.texts.push({ x: p.x, y: p.y - 56, text: `✦ ${s.item.count}`, life: 1.2, color });
+  } else {
+    game.texts.push({ x: p.x, y: p.y - 56, text: result.capped ? `рой полон · предел игры ${SWARM_MAX}` : 'рой полон', life: 1.4, color: '#d8dccf' });
+    game.events.push({ type: 'swarm-full', count: s.item.count, byGame: Boolean(result.capped) });
+  }
+  relabelSwarm(game);
+  if (result.changed) game.events.push({ type: 'swarm-join', count: s.item.count, changed: true });
+}
+// Удар Древня по герою стряхивает рой: светлячки разлетаются, onShake(swarm) решает, сколько потеряно.
+export function shakeSwarm(game) {
+  if (!swarmActive(game)) return;
+  const s = game.swarm, p = game.player, before = s.item.count;
+  s.scatter = 1.2;
+  const result = shakeFor(game.artifactFunctions, s.item);
+  if (result.missing) { game.events.push({ type: 'swarm-shake', count: before, lost: 0 }); return; }
+  if (result.warning) { game.swarmWarning = result.warning; game.events.push({ type: 'swarm-shake', count: before, lost: 0 }); return; }
+  s.item = result.item; relabelSwarm(game);
+  const lost = before - s.item.count;
+  if (lost > 0) { const [color] = colorOf(s.item.color); burst(game, p.x, p.y - 24, color, 12); game.texts.push({ x: p.x, y: p.y - 62, text: `−${lost} ✦`, life: 1.3, color }); }
+  game.events.push({ type: 'swarm-shake', count: s.item.count, lost });
+}
+// Рой жалит Древня раз в секунду, пока тот рядом: урон считает stingDamage(swarm), огонь коры решает canBurn(swarm).
+function updateSting(game, dt) {
+  const s = game.swarm, t = game.treant, p = game.player;
+  if (!swarmActive(game) || !t || t.defeated) return;
+  const near = distance(p, t) < STING_RANGE + t.radius * PHASE_STATS[t.phase].scale;
+  if (!near || s.item.count <= 0 || s.scatter > 0) { s.stingTimer = Math.min(s.stingTimer, STING_INTERVAL * 0.5); return; }
+  s.stingTimer -= dt;
+  if (s.stingTimer > 0) return;
+  s.stingTimer = STING_INTERVAL;
+  const sting = stingFor(game.artifactFunctions, s.item);
+  if (sting.missing) { game.swarmWarning = 'Рой кружит над Древнем, но не жалит: игра ждёт функцию stingDamage(swarm) в student/artifact.js.'; game.events.push({ type: 'swarm-idle' }); return; }
+  if (sting.warning) { game.swarmWarning = sting.warning; return; }
+  s.dart = 0.4; s.lastSting = sting.damage;
+  const [color, light] = colorOf(s.item.color), scale = PHASE_STATS[t.phase].scale;
+  const burn = burnFor(game.artifactFunctions, s.item);
+  game.swarmWarning = burn.warning || '';
+  if (burn.burns && t.bark) {
+    if (t.burning <= 0) {
+      burst(game, t.x, t.y - 36 * scale, '#ff9f43', 26);
+      // Обгоревшие пластины коры отваливаются и падают: ствол открыт.
+      chips(game, t.x, t.y - 30 * scale, 0, '#3a2418', 8, 5, 26 * scale);
+      game.texts.push({ x: t.x, y: t.y - 80 * scale, text: 'КОРА ГОРИТ!', life: 1.8, color: '#ffb46a' }); game.events.push({ type: 'bark-burn', count: s.item.count });
+    }
+    t.burning = BURN_TIME;
+  }
+  if (sting.damage <= 0) return;
+  t.health = Math.max(0, t.health - sting.damage); t.flash = 0.15; t.wobble = 0.35;
+  burst(game, t.x, t.y - 34 * scale, light, 8);
+  game.texts.push({ x: t.x + 18, y: t.y - 62 * scale, text: `-${sting.damage} · рой`, life: 1.1, color });
+  game.events.push({ type: 'sting', damage: sting.damage, health: t.health, count: s.item.count, burning: t.burning > 0 });
+  if (t.health > 0) updateTreantPhase(game); else defeatTreant(game);
+}
+function updateSwarm(game, dt) {
+  const s = game.swarm; if (!s) return;
+  s.dart = Math.max(0, s.dart - dt); s.scatter = Math.max(0, s.scatter - dt);
+  for (const flight of s.flights) flight.t += dt / flight.duration;
+  s.flights = s.flights.filter(flight => flight.t < 1);
+}
 // Фаза по функции ученика: проверяется при появлении и после каждого удара. Смена фазы видна и слышна.
 export function updateTreantPhase(game, { announce = true } = {}) {
   const t = game.treant; if (!t) return;
@@ -628,18 +851,30 @@ function hitTreant(game, stats) {
   const scale = PHASE_STATS[t.phase].scale;
   if (distance(p, t) >= stats.reach + t.radius * scale) return;
   // Из круга света удары по Древню не проходят: свет — убежище, а не укрытие для стрельбы.
-  if (inLight(game.lanterns, p)) { game.texts.push({ x: p.x, y: p.y - 52, text: 'Выйди из круга, чтобы бить', life: 1.4, color: '#dff5c8' }); return; }
-  const damage = pulseDamage(game);
+  if (inLight(activeLights(game), p)) { game.texts.push({ x: p.x, y: p.y - 52, text: 'Выйди из круга, чтобы бить', life: 1.4, color: '#dff5c8' }); return; }
   game.pulseHits.push({ x: t.x, y: t.y - 30 * scale });
+  shove(t, p, 10 * stats.push / PULSE_STATS.push);
+  // Урок 05: кора. Пока рой её не поджёг, оружие стучит впустую — «0 · кора»: искры и щепки летят обратно к герою.
+  if (t.bark && t.burning <= 0) {
+    t.barkFlash = 0.3; t.wobble = 0.3;
+    const side = p.x < t.x ? -1 : 1, hx = t.x + side * 12 * scale, hy = t.y - 26 * scale;
+    chips(game, hx, hy, side, '#fff2b0', 10, 2, 0); chips(game, hx, hy, side, '#9c8a6c', 6, 4, 0);
+    game.texts.push({ x: t.x, y: t.y - 56 * scale, text: '0 · кора', life: 1.3, color: '#d8dccf' });
+    game.events.push({ type: 'treant-bark', health: t.health });
+    return;
+  }
+  const damage = pulseDamage(game);
   // Древень не оглушается: удар только вспыхивает и чуть отодвигает его, погоня продолжается.
   t.health = Math.max(0, t.health - damage); t.hits++; t.flash = 0.2; t.wobble = 0.5;
-  const d = distance(p, t) || 1, push = 10 * stats.push / PULSE_STATS.push;
-  moveGuardian(t, (t.x - p.x) / d * push, (t.y - p.y) / d * push);
   burst(game, t.x, t.y - 24 * scale, '#9fd8a0', 10);
   game.texts.push({ x: t.x, y: t.y - 56 * scale, text: damage ? `-${damage} · осталось ${t.health}` : '0 урона', life: 1.3, color: damage ? '#ffb27a' : '#d8dccf' });
   game.events.push({ type: 'treant-hit', hits: t.hits, health: t.health, damage });
   if (t.health > 0) { updateTreantPhase(game); return; }
-  t.defeated = true; t.respawn = TREANT.respawn;
+  defeatTreant(game);
+}
+function defeatTreant(game) {
+  const t = game.treant, scale = PHASE_STATS[t.phase].scale;
+  t.defeated = true; t.respawn = TREANT.respawn; t.burning = 0;
   game.score += TREANT.reward; game.forestGlow = 1;
   burst(game, t.x, t.y - 30 * scale, '#ffe28a', 44);
   game.texts.push({ x: t.x, y: t.y - 74 * scale, text: `Древень побеждён! +${TREANT.reward}`, life: 2.6, color: '#ffe7a3' });
@@ -652,28 +887,46 @@ function updateForest(game, dt) {
   const p = game.player, t = game.treant;
   game.forestGlow = Math.max(0, game.forestGlow - dt / 25);
   if (p.x < FOREST_EXIT_X) { leaveForest(game); return; }
+  if (game.workshop) {
+    // Порог мастерской: первый шаг внутрь выпускает рой из банки. Кристаллы леса возвращаются через 25 секунд.
+    if (distance(p, WORKSHOP.door) < 24) { if (!game.inWorkshop) { game.inWorkshop = true; enterWorkshop(game); } } else game.inWorkshop = false;
+    for (const c of game.forestCrystals) {
+      if (c.taken) { c.respawn -= dt; if (c.respawn <= 0) { c.taken = false; c.respawn = 0; } continue; }
+      if (distance(p, c) < 23) takeForestCrystal(game, c);
+    }
+  }
   if (!t) return;
   t.flash = Math.max(0, t.flash - dt); t.wobble = Math.max(0, t.wobble - dt); t.grow = Math.max(0, t.grow - dt);
+  const wasBurning = t.burning > 0;
+  t.barkFlash = Math.max(0, (t.barkFlash ?? 0) - dt); t.burning = Math.max(0, (t.burning ?? 0) - dt); t.regrow = Math.max(0, (t.regrow ?? 0) - dt);
+  // Огонь погас — кора нарастает обратно: оружие снова не берёт, пока рой не подожжёт её опять.
+  if (wasBurning && t.burning === 0 && t.bark && !t.defeated) { t.regrow = 0.6; game.texts.push({ x: t.x, y: t.y - 70 * PHASE_STATS[t.phase].scale, text: 'кора снова цела', life: 1.4, color: '#d8dccf' }); }
+  if (t.burning > 0 && Math.random() < 0.5) game.particles.push({ x: t.x - 14 + Math.random() * 28, y: t.y - 20 - Math.random() * 30, vx: (Math.random() - 0.5) * 10, vy: -25 - Math.random() * 25, life: 0.8, color: Math.random() < 0.5 ? '#ff9f43' : '#ffd36e', float: true });
   if (t.defeated) {
     t.respawn -= dt;
     if (t.respawn <= 0) {
-      Object.assign(t, { defeated: false, health: t.maxHealth, hits: 0, x: t.home.x, y: t.home.y, stun: 0, chasing: false });
+      Object.assign(t, { defeated: false, health: t.maxHealth, hits: 0, x: t.home.x, y: t.home.y, stun: 0, chasing: false, attack: null, shove: null });
       updateTreantPhase(game, { announce: false }); t.says = saysFor(game.forestFunctions, t.phase);
     }
     return;
   }
+  tickShove(t, dt, moveGuardian);
+  t.attackCooldown = Math.max(0, (t.attackCooldown ?? 0) - dt);
   t.stun = Math.max(0, t.stun - dt);
   if (t.stun > 0) return;
   const stats = PHASE_STATS[t.phase];
-  const lit = inLight(game.lanterns, p);
+  const lit = inLight(activeLights(game), p);
   // Замечает героя и в свете: тогда сразу отступает за край досягаемости и ждёт, когда тот выйдет.
   if (!t.chasing && distance(p, t) < TREANT.sight) t.chasing = true;
-  if (t.chasing && Math.abs(p.x - t.x) > 4) t.facing = p.x > t.x ? 1 : -1;
+  if (t.chasing && !t.attack && Math.abs(p.x - t.x) > 4) t.facing = p.x > t.x ? 1 : -1;
   const chaseSpeed = game.config.playerSpeed * 60 * stats.chase * dt;
-  const refuge = lanternLighting(game.lanterns, p);
-  const inside = lanternLighting(game.lanterns, t);
+  const refuge = lanternLighting(activeLights(game), p);
+  const inside = lanternLighting(activeLights(game), t);
   t.waiting = false;
-  if (refuge && t.chasing) {
+  // Герой успел в круг света во время замаха — удар отменён: свет по-прежнему убежище.
+  if (t.attack?.phase === 'windup' && refuge) { t.attack = null; t.attackCooldown = 0.3; }
+  if (t.attack) treantAttack(game, t, dt, lit);
+  else if (refuge && t.chasing) {
     // Герой в круге: Древень отступает за край досягаемости оружия и переминается, не спуская глаз.
     const keep = refuge.radius + TREANT.standoff, d = distance(t, refuge) || 1;
     if (d < keep) slideBody(t, (t.x - refuge.x) / d, (t.y - refuge.y) / d, chaseSpeed);
@@ -685,25 +938,49 @@ function updateForest(game, dt) {
     slideBody(t, (t.x - inside.x) / away, (t.y - inside.y) / away, chaseSpeed);
     t.waiting = true;
   } else if (t.chasing) {
-    const td = distance(t, p);
-    if (td > 3) {
+    const td = distance(t, p), reach = p.radius + t.radius * stats.scale;
+    if (td > reach) {
       const ux = (p.x - t.x) / td, uy = (p.y - t.y) / td;
       // Следующий шаг завёл бы в круг света — стоит у границы и топчется.
-      if (lanternLighting(game.lanterns, { x: t.x + ux * chaseSpeed, y: t.y + uy * chaseSpeed })) { t.waiting = true; moveGuardian(t, Math.sin(game.time * 4) * 0.8, 0); }
+      if (lanternLighting(activeLights(game), { x: t.x + ux * chaseSpeed, y: t.y + uy * chaseSpeed })) { t.waiting = true; moveGuardian(t, Math.sin(game.time * 4) * 0.8, 0); }
       else slideBody(t, ux, uy, chaseSpeed);
+    }
+    // Догнал героя в темноте — замах: ветви поднимаются, круг на земле показывает, куда они упадут.
+    if (!lit && t.attackCooldown === 0 && distance(t, p) < reach + 14 * stats.scale) {
+      beginAttack(t, TREANT_ATTACK[t.phase] ?? ATTACKS.treantCalm, treantZone(t, p));
+      game.events.push('treant-windup');
     }
   } else {
     const target = { x: t.home.x + Math.cos(game.time * 0.4) * 20, y: t.home.y + Math.sin(game.time * 0.5) * 14 };
     const td = distance(t, target);
     if (td > 3) { const s = game.config.monsterSpeed * stats.speed * 60 * 0.25 * dt; moveGuardian(t, (target.x - t.x) / td * s, (target.y - t.y) / td * s); }
   }
-  if (!lit && distance(p, t) < p.radius + t.radius * stats.scale + 2) {
-    const damage = Math.round(TREANT.damage * stats.damage), before = p.health;
-    damagePlayer(game, damage);
-    if (p.health < before) game.texts.push({ x: p.x, y: p.y - 46, text: `-${before - p.health}`, life: 1.1, color: t.phase === 'calm' ? '#c8e6b0' : '#ff8f7a' });
-    const nd = distance(p, t) || 1;
-    moveGuardian(t, (t.x - p.x) / nd * 18, (t.y - p.y) / nd * 18);
-  }
+  // Свидетельство «Круг света»: герой три секунды в свете, пока Древень ждёт у границы.
+  if (lit && t.waiting) { game.safeTime += dt; if (game.safeTime >= 3 && !game.safeReported) { game.safeReported = true; game.events.push({ type: 'lantern-safe' }); } } else if (!lit) game.safeTime = 0;
+  updateSting(game, dt);
+}
+// Фаза меняет удар: спокойный замахивается долго, злой — быстро, великан бьёт шире и отбрасывает дальше.
+const TREANT_ATTACK = { calm: ATTACKS.treantCalm, angry: ATTACKS.treantAngry, giant: ATTACKS.treantGiant };
+const treantZone = (t, p) => {
+  const scale = PHASE_STATS[t.phase].scale, d = distance(p, t) || 1, lean = Math.min(22 * scale, d * 0.7);
+  return { x: t.x + (p.x - t.x) / d * lean, y: t.y + (p.y - t.y) / d * lean, r: 24 * scale };
+};
+// Ветви обрушиваются перед Древнем: трещины, пыль и листья. Герой в круге отлетает, рой разлетается.
+function treantAttack(game, t, dt, lit) {
+  const p = game.player, a = t.attack;
+  if (aiming(a)) { a.zone = treantZone(t, p); if (Math.abs(p.x - t.x) > 4) t.facing = p.x > t.x ? 1 : -1; }
+  if (tickAttack(t, dt) !== 'strike') return;
+  const giant = t.phase === 'giant';
+  game.shake = Math.max(game.shake, giant ? 0.2 : 0.12);
+  slamMark(game, 'treant', a.zone);
+  chips(game, a.zone.x, a.zone.y, 0, '#7a6a50', 10, 3, a.zone.r);
+  chips(game, a.zone.x, a.zone.y - 8, 0, t.phase === 'angry' ? '#e0663a' : '#4aa062', 6, 3, a.zone.r);
+  game.events.push({ type: 'treant-slam', phase: t.phase });
+  const inside = inZone(a.zone, p), before = p.health;
+  if (!lit && inside && game.dashTime === 0) {
+    strikeHero(game, t, Math.round(TREANT.damage * PHASE_STATS[t.phase].damage), a.style.push, t.phase === 'calm' ? '#c8e6b0' : '#ff8f7a');
+    if (p.health < before) shakeSwarm(game);
+  } else missNear(game, a.zone, game.dashTime > 0);
 }
 
 // Шаг в сторону цели; если чаща или дерево не пускают — скользит вдоль препятствия, чтобы не застрять.

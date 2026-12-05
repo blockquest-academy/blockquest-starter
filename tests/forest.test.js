@@ -205,7 +205,38 @@ test('заметив героя, Древень гонится по всему �
   const giant = forest({ ...FOREST_DEFAULTS, treantPhase: () => 'giant' });
   giant.player.x = giant.treant.x - 20; giant.player.y = giant.treant.y; giant.player.invincible = 0;
   updateGame(giant, {}, 1 / 60);
+  assert.equal(giant.treant.attack.phase, 'windup', 'великан поднимает ветви'); assert.equal(giant.player.health, 100);
+  advance(giant, {}, 1);
   assert.equal(giant.player.health, 100 - Math.round(TREANT.damage * PHASE_STATS.giant.damage));
+});
+test('удар Древня: замах с кругом на земле, удар ветвями, передышка; в свет — замах отменён; без рывков за кадр', () => {
+  const g = forest({ ...FOREST_DEFAULTS, treantPhase: solvedPhase });
+  g.player.x = g.treant.x - 60; g.player.y = g.treant.y; g.treant.chasing = true; g.player.health = 1000;
+  let prev = { x: g.treant.x, y: g.treant.y }, jump = 0, windups = 0, hits = 0, health = g.player.health;
+  for (let i = 0; i < 60 * 4; i++) {
+    updateGame(g, {}, 1 / 60);
+    jump = Math.max(jump, Math.hypot(g.treant.x - prev.x, g.treant.y - prev.y)); prev = { x: g.treant.x, y: g.treant.y };
+    if (g.events.includes('treant-windup')) windups++;
+    if (g.player.health < health) { hits++; health = g.player.health; }
+    g.events.length = 0;
+  }
+  assert.ok(hits >= 2, `ударов: ${hits}`); assert.ok(windups >= hits, 'каждому удару предшествует замах');
+  assert.ok(jump < 6, `Древень не скачет: самый большой шаг за кадр ${jump.toFixed(1)}`);
+  // Злой замахивается быстрее спокойного.
+  const angry = forest({ ...FOREST_DEFAULTS, treantPhase: () => 'angry' });
+  angry.player.x = angry.treant.x - 20; angry.player.y = angry.treant.y; updateGame(angry, {}, 1 / 60);
+  assert.ok(angry.treant.attack.windup < g.treant.attack?.windup || angry.treant.attack.windup < 0.6);
+  // Отошёл в темноте из круга удара — «мимо!».
+  const dodge = forest({ ...FOREST_DEFAULTS, treantPhase: solvedPhase });
+  dodge.player.x = dodge.treant.x - 20; dodge.player.y = dodge.treant.y; updateGame(dodge, {}, 1 / 60);
+  advance(dodge, {}, 0.4); dodge.player.y += 50; advance(dodge, {}, 0.4);
+  assert.equal(dodge.player.health, 100); assert.ok(dodge.texts.some(t => t.text === 'мимо!'));
+  // Шагнул в круг фонаря во время замаха — Древень опускает ветви и отходит.
+  const safe = forest({ ...FOREST_DEFAULTS, treantPhase: solvedPhase }); const lamp = safe.lanterns[2];
+  safe.treant.x = lamp.x + lamp.radius + 30; safe.treant.y = lamp.y; safe.player.x = lamp.x + lamp.radius + 8; safe.player.y = lamp.y; safe.treant.chasing = true;
+  updateGame(safe, {}, 1 / 60); assert.equal(safe.treant.attack?.phase, 'windup');
+  safe.player.x = lamp.x + lamp.radius - 20; updateGame(safe, {}, 1 / 60);
+  assert.equal(safe.treant.attack, null); advance(safe, {}, 1); assert.equal(safe.player.health, 100);
 });
 test('маршруты урока 04: фонари, фазы, помощник', () => {
   const fresh = freshForestEvidence();

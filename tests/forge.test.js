@@ -179,8 +179,11 @@ test('характер оружия: меч быстрый и короткий, 
   hammer.player.x = hammer.guardian.x - 100; hammer.player.y = hammer.guardian.y; hammer.player.invincible = 10;
   const before = hammer.guardian.x;
   updateGame(hammer, { pulse: true }, 1 / 60);
+  assert.ok(hammer.guardian.x - before < 12, 'отбрасывание плавное, не прыжок за кадр');
   assert.equal(hammer.guardian.hits, 1, 'Молот достаёт со 100 пикселей'); assert.ok(Math.abs(hammer.pulseCooldown - 1.3) < 0.02);
-  assert.ok(Math.abs(hammer.guardian.stun - 0.9 * 1.6) < 0.05); assert.ok(hammer.guardian.x - before > 24, 'Молот отбрасывает дальше обычных 24');
+  assert.ok(Math.abs(hammer.guardian.stun - 0.9 * 1.6) < 0.05);
+  for (let i = 0; i < 12; i++) updateGame(hammer, {}, 1 / 60);
+  assert.ok(hammer.guardian.x - before > 24, 'Молот отбрасывает дальше обычных 24');
   const slimeGame = workshop(); selectWeapon(slimeGame, 'hammer');
   const slime = slimeGame.monsters[0]; slime.stun = 0; slimeGame.player.x = slime.x - 30; slimeGame.player.y = slime.y; slimeGame.player.invincible = 10;
   updateGame(slimeGame, { pulse: true }, 1 / 60);
@@ -280,14 +283,20 @@ test('панцирь паука: меч и импульс вполсилы, то
   assert.equal(hammer.events.includes('gate-key'), false, 'Ключ выдаётся один раз'); assert.equal(hammer.gateKey, true);
   assert.equal(restartGame(hammer).gateKey, true);
 });
-test('паук рвётся к герою и плюёт паутиной; паутина замедляет, рывок рвёт её; касание бьёт на 25', () => {
+test('паук приседает и рвётся к герою, плюёт паутиной; паутина замедляет, рывок рвёт её; укус бьёт на 25', () => {
   const g = workshop(); g.player.x = g.spider.x - 120; g.player.y = g.spider.y; g.player.invincible = 99;
   let lunged = false, webbed = false;
-  for (let i = 0; i < 600 && !(lunged && webbed); i++) {
+  for (let i = 0; i < 300 && !lunged; i++) {
     updateGame(g, {}, 1 / 60);
     if (g.events.includes('spider-lunge')) lunged = true;
-    if (g.player.webbed > 0) webbed = true;
     g.events.length = 0; g.player.x = g.spider.x - 120; g.player.y = g.spider.y;
+  }
+  // Паутину проверяем без рывков: паук держит дистанцию и плюёт.
+  const w = workshop(); w.spider.lungeCooldown = 99; w.player.x = w.spider.x - 120; w.player.y = w.spider.y; w.player.invincible = 99;
+  for (let i = 0; i < 400 && !webbed; i++) {
+    updateGame(w, {}, 1 / 60);
+    if (w.player.webbed > 0) webbed = true;
+    w.player.x = w.spider.x - 120; w.player.y = w.spider.y;
   }
   assert.ok(lunged, 'Паук сделал рывок'); assert.ok(webbed, 'Паутина долетела');
   const slow = workshop(); slow.player.x = 400; slow.player.y = 500; slow.player.webbed = 5;
@@ -299,7 +308,21 @@ test('паук рвётся к герою и плюёт паутиной; пау
   updateGame(slow, { right: true, dash: true }, 1 / 60);
   assert.equal(slow.player.webbed, 0); assert.ok(slow.texts.some(t => t.text === 'Вырвался!'));
   const touch = workshop(); touch.player.x = touch.spider.x - 10; touch.player.y = touch.spider.y; touch.player.invincible = 0; updateGame(touch, {}, 1 / 60);
-  assert.equal(touch.player.health, 75);
+  assert.equal(touch.spider.attack.phase, 'windup', 'паук встаёт на дыбы'); assert.equal(touch.player.health, 100);
+  for (let i = 0; i < 30; i++) updateGame(touch, {}, 1 / 60);
+  assert.equal(touch.player.health, 75); assert.ok(touch.slams.some(m => m.kind === 'bite'), 'следы клыков');
+  const back = touch.spider.x; for (let i = 0; i < 20; i++) updateGame(touch, {}, 1 / 60);
+  assert.ok(touch.spider.x > back + 10, 'после укуса паук отбегает назад');
+  // Удар оружием в замахе сбивает укус.
+  const parry = workshop(); selectWeapon(parry, 'hammer'); parry.player.x = parry.spider.x - 10; parry.player.y = parry.spider.y; parry.player.invincible = 0;
+  updateGame(parry, {}, 1 / 60); parry.pulseCooldown = 0; updateGame(parry, { pulse: true }, 1 / 60);
+  assert.equal(parry.spider.attack, null); assert.ok(parry.texts.some(t => t.text === 'укус сбит!'));
+  // Перед рывком паук приседает: рывок начинается не сразу.
+  const crouch = workshop(); crouch.player.x = crouch.spider.x - 120; crouch.player.y = crouch.spider.y; crouch.player.invincible = 99; crouch.spider.lungeCooldown = 0; crouch.spider.webCooldown = 9;
+  updateGame(crouch, {}, 1 / 60);
+  assert.ok(crouch.spider.crouch > 0); assert.equal(crouch.spider.lunge, 0);
+  for (let i = 0; i < 20; i++) updateGame(crouch, {}, 1 / 60);
+  assert.ok(crouch.spider.lunge > 0 || crouch.spider.attack, 'после приседа — рывок');
 });
 test('маршруты урока 03 смотрят на рецепт, заказы и удары', () => {
   const fresh = freshForgeEvidence();
@@ -321,7 +344,7 @@ test('маршруты урока 03 смотрят на рецепт, зака�
   const stuck = forgeState(recipe, evaluateOrders({ ...solved, onHit: () => 1 }, recipe, [1, 1]));
   assert.deepEqual(evaluateForgeMission('challenge', stuck, fresh), { configured: true, tested: false });
   assert.deepEqual(Object.keys(forgeMissions), ['easy', 'normal', 'challenge']);
-  assert.deepEqual(LESSONS, [1, 2, 3, 4]); assert.equal(parseCurrentLesson('[урок 03](lesson-03.md)'), 3); assert.equal(parseCurrentLesson('[урок 04](lesson-04.md)'), 4);
+  assert.deepEqual(LESSONS, [1, 2, 3, 4, 5]); assert.equal(parseCurrentLesson('[урок 03](lesson-03.md)'), 3); assert.equal(parseCurrentLesson('[урок 04](lesson-04.md)'), 4);
 });
 test('сброс кузницы возвращает заготовку и сохраняет копию в lesson-03; полный сброс включает forge.js', async t => {
   const root = await mkdtemp(resolve(tmpdir(), 'blockquest-forge-reset-')); t.after(() => rm(root, { recursive: true, force: true }));

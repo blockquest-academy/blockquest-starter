@@ -62,8 +62,7 @@
       },
       "check": {
         "type": "game",
-        "key": "lesson-03.received",
-        "fallback": "self"
+        "key": "lesson-03.received"
       },
       "smith": {
         "ru": "Держи: меч, топор, молот! Мой рецепт урона лежит в student/forge.js — загляни."
@@ -187,8 +186,7 @@
       "check": {
         "type": "game",
         "key": "lesson-03.weaponHits",
-        "min": 1,
-        "fallback": "self"
+        "min": 1
       },
       "smith": {
         "ru": "Перековал! Ударь кем-нибудь — увидишь свой урон."
@@ -702,8 +700,7 @@
       },
       "check": {
         "type": "game",
-        "key": "lesson-03.spider",
-        "fallback": "self"
+        "key": "lesson-03.spider"
       }
     },
     {
