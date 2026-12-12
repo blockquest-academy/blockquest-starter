@@ -13,10 +13,17 @@ export default defineConfig({
     async transform(code, id) {
       // Vite не всегда разбирает синтаксис обычного JS до отправки браузеру.
       // Здесь обеспечиваем стандартный экран ошибки с точной строкой для новичка.
-      const file = !id.includes('?') && /\/student\/(config|rules|guardian|monsters|forge|forest|artifact)\.js$/.exec(id)?.[1];
+      const file = !id.includes('?') && /\/student\/(config|rules|guardian|monsters|forge|forest|artifact|backpack)\.js$/.exec(id)?.[1];
       if (!file) return;
       const result = await transformWithEsbuild(code, id, { loader: 'js' }).catch(error => {
         const location = error.errors?.[0]?.location;
+        // Одно имя объявлено дважды: вторую функцию написали ниже вместо правки первой. Скобки тут ни при чём —
+        // панель назовёт имя и строку первого объявления.
+        const twice = (error.errors || []).map(item => /(?:The symbol|Multiple exports with the same name) "([^"]+)"/.exec(item.text)?.[1]).find(Boolean);
+        if (twice) {
+          const origin = (error.errors || []).flatMap(item => item.notes || []).find(note => note.location)?.location.line;
+          error.pluginCode = `BQ_TWICE:${twice}:${origin ?? ''}`;
+        }
         error.message = `Проверь запись в student/${file}.js.`;
         if (location) error.loc = { file: id, line: location.line, column: location.column };
         throw error;

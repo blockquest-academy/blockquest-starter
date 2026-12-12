@@ -16,4 +16,5 @@ extension/out/
 extension/*.vsix
 .academy/progress.json
 .academy/session.json
+.academy/reset.json
 .academy/work.json

@@ -19,7 +19,7 @@ export const SWARM_COLORS = {
   gold: ['#ffd36e', '#fff3c4'], red: ['#ff6b5a', '#ffd0c4'], blue: ['#6fb4ff', '#d6ecff'], green: ['#7fe08a', '#dcffdf'],
   purple: ['#c08cff', '#ecdcff'], white: ['#f4f7ff', '#ffffff'], orange: ['#ff9f43', '#ffe1c0'], pink: ['#ff8ad4', '#ffd9f1'], cyan: ['#6ff2ff', '#dcfcff'],
 };
-const COLOR_ALIASES = { золотой: 'gold', жёлтый: 'gold', желтый: 'gold', красный: 'red', синий: 'blue', голубой: 'cyan', зелёный: 'green', зеленый: 'green', фиолетовый: 'purple', белый: 'white', оранжевый: 'orange', розовый: 'pink' };
+export const COLOR_ALIASES = { золотой: 'gold', жёлтый: 'gold', желтый: 'gold', красный: 'red', синий: 'blue', голубой: 'cyan', зелёный: 'green', зеленый: 'green', фиолетовый: 'purple', белый: 'white', оранжевый: 'orange', розовый: 'pink' };
 export const COLOR_NAMES = Object.keys(SWARM_COLORS);
 export const colorOf = color => SWARM_COLORS[color] ?? SWARM_COLORS.gold;
 const NAME_LENGTH = 24, LABEL_LENGTH = 40;

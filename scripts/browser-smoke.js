@@ -85,6 +85,8 @@ function fightGuardian({ pulses = 99, collect = false } = {}) {
 }
 try {
   for(const path of ['package.json','vite.config.js','index.html','games','public','student','scripts','teacher/lessons']) await cp(resolve(sourceRoot,path),resolve(root,path),{recursive:true});
+  // Файл урока 06 в копии — заготовка: прогон не зависит от того, что сейчас набрано в рабочем student/backpack.js.
+  await cp(resolve(sourceRoot,'scripts/templates/backpack.js'),resolve(root,'student/backpack.js'));
   await symlink(resolve(sourceRoot,'node_modules'),resolve(root,'node_modules'),'dir');
   // Сценарий начинается с урока 01 и переключает уроки сам, какой бы урок ни был текущим у преподавателя.
   await writeFile(resolve(root,'teacher/lessons/current.md'),'# Текущий урок\n\nСейчас изучаем [урок 01 — Hack the Game](lesson-01.md).\n');

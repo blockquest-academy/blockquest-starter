@@ -7,7 +7,7 @@ export const STATE_PATH = '.academy/installation.json';
 export const CURRENT_LESSON = 'teacher/lessons/current.md';
 const fixed = ['package.json','package-lock.json','.gitignore','index.html','vite.config.js','AGENTS.md','README.md','academy.config.json','.vscode/tasks.json','.github/workflows/ci.yml'];
 const directories = ['games/blockquest/','public/','curriculum/','teacher/lessons/','scripts/lib/','scripts/templates/','tests/'];
-const publicScripts = ['scripts/create-student-copy.js','scripts/reset-lesson.js','scripts/update-academy.js','scripts/browser-smoke.js'];
+const publicScripts = ['scripts/create-student-copy.js','scripts/reset-lesson.js','scripts/reset-progress.js','scripts/update-academy.js','scripts/browser-smoke.js'];
 const teacherTests = ['distribution.test.js','release.test.js'];
 export const sha = data => createHash('sha256').update(data).digest('hex');
 export const validVersion = version => /^\d+\.\d+\.\d+$/.test(version || '');

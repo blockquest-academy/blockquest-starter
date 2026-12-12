@@ -80,6 +80,7 @@
       "id": "glow-recipe",
       "track": "main",
       "kind": "code",
+      "ref": ["function", "call"],
       "required": true,
       "minutes": "06–18",
       "title": {
@@ -134,6 +135,7 @@
       "id": "phase-one-word",
       "track": "main",
       "kind": "code",
+      "ref": ["export", "text-quotes"],
       "required": true,
       "minutes": "18–26",
       "title": {
@@ -195,6 +197,7 @@
       "id": "phase-if-else",
       "track": "main",
       "kind": "code",
+      "ref": ["if-else", "comparisons"],
       "required": true,
       "minutes": "26–45",
       "title": {
@@ -282,6 +285,7 @@
       "id": "phase-chain",
       "track": "main",
       "kind": "code",
+      "ref": ["else-if", "comparisons"],
       "required": true,
       "minutes": "50–60",
       "title": {
@@ -386,6 +390,7 @@
       "id": "is-danger",
       "track": "main",
       "kind": "code",
+      "ref": ["helper-yes-no", "comparisons"],
       "required": true,
       "minutes": "60–74",
       "title": {
@@ -523,6 +528,7 @@
       "id": "treant-says",
       "track": "side",
       "kind": "code",
+      "ref": ["else-if", "text-quotes"],
       "required": false,
       "title": {
         "ru": "Слова Древня"
@@ -580,6 +586,7 @@
       "id": "own-thresholds",
       "track": "side",
       "kind": "code",
+      "ref": ["comparisons", "else-if"],
       "required": false,
       "title": {
         "ru": "Свои границы"
@@ -662,6 +669,7 @@
       "id": "lightning-debt",
       "track": "side",
       "kind": "code",
+      "ref": ["function", "arithmetic"],
       "required": false,
       "title": {
         "ru": "Долг кузнецу: молния"
@@ -742,6 +750,7 @@
       "id": "home-says",
       "track": "home",
       "kind": "code",
+      "ref": ["else-if", "text-quotes"],
       "required": false,
       "title": {
         "ru": "Слова Древня"
@@ -794,6 +803,7 @@
       "id": "home-thresholds",
       "track": "home",
       "kind": "code",
+      "ref": ["comparisons"],
       "required": false,
       "title": {
         "ru": "Свои границы дома"

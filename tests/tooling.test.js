@@ -114,11 +114,62 @@ test('статус для игры: версия, урок и свежесть �
   await writeFile(resolve(root,'academy.config.json'),JSON.stringify({schema:1,version:'0.6.0',repository:'a/b'}));
   await writeFile(resolve(root,'teacher/lessons/current.md'),'Сейчас изучаем [урок 05 — Мастерская](lesson-05.md).');
   const now=Date.parse('2026-11-14T10:00:00Z');
-  assert.deepEqual(await readStatus(root,now),{version:'0.6.0',lesson:5,extension:'absent',extensionVersion:null,extensionLesson:null,step:null});
+  assert.deepEqual(await readStatus(root,now),{version:'0.6.0',lesson:5,extension:'absent',extensionVersion:null,extensionLesson:null,step:null,resets:{}});
   await writeFile(resolve(root,'.academy/session.json'),JSON.stringify({schema:1,at:'2026-11-14T09:59:30Z',extension:'0.1.2',lesson:'season-1/lesson-05',step:'amulet-object'}));
   await utimes(resolve(root,'.academy/session.json'),new Date(now-30*1000),new Date(now-30*1000)); // время файла — как у сердцебиения, а не сегодняшнее
   const live=await readStatus(root,now);
   assert.equal(live.extension,'connected');assert.equal(live.extensionVersion,'0.1.2');assert.equal(live.step,'amulet-object');
   const stale=await readStatus(root,now+10*60*1000);
   assert.equal(stale.extension,'absent',''+'старое сердцебиение — расширение закрыто');
+});
+// Сброс прогресса урока преподавателем: галочки и свидетельства этого урока уходят, остальное цело, игра получает отметку.
+import { resetProgress, readResets } from '../scripts/lib/academy-bridge.js';
+import { resetLessonProgress, parseLesson, lessonExercise } from '../scripts/reset-progress.js';
+test('сброс прогресса урока: шаги и свидетельства урока стёрты, другие уроки целы, отметка сброса в статусе', async t => {
+  const root=await mkdtemp(resolve(tmpdir(),'blockquest-reset-progress-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  await mkdir(resolve(root,'.academy'));await mkdir(resolve(root,'teacher/lessons'),{recursive:true});await mkdir(resolve(root,'student'));
+  await mkdir(resolve(root,'scripts/templates'),{recursive:true});await mkdir(resolve(root,'curriculum/season-1/lesson-06'),{recursive:true});
+  await writeFile(resolve(root,'academy.config.json'),JSON.stringify({schema:1,version:'0.7.0',repository:'a/b'}));
+  await writeFile(resolve(root,'teacher/lessons/current.md'),'Сейчас изучаем [урок 06 — Рюкзак](lesson-06.md).');
+  await writeFile(resolve(root,'curriculum/season-1/lesson-06/lesson.json'),JSON.stringify({id:'season-1/lesson-06',number:6,file:'student/backpack.js'}));
+  await writeFile(resolve(root,'scripts/templates/backpack.js'),'// заготовка\n');
+  await writeFile(resolve(root,'student/backpack.js'),'export const backpack = ["sword", "axe", "bomb"];\n');
+  const before={schema:1,lessons:{
+    'season-1/lesson-05':{steps:{'swarm-object':{done:true,at:'2026-12-05T10:00:00.000Z',via:'check'}},hints:{'swarm-object':1}},
+    'season-1/lesson-06':{steps:{'enter-tent':{done:true,via:'game'},'bomb-object':{done:true,via:'check'},'explain-finish':{done:false}},hints:{'bomb-object':2}},
+  },game:{'lesson-05':{workshop:true,updatedAt:'x'},'lesson-06':{tent:true,drill:true,tests:4,updatedAt:'y'}}};
+  const write=()=>writeFile(resolve(root,'.academy/progress.json'),JSON.stringify(before));
+  const read=async()=>JSON.parse(await readFile(resolve(root,'.academy/progress.json'),'utf8'));
+  await write();
+  assert.throws(()=>resetProgress(root,'урок 6'),/lesson-06/);
+  await assert.rejects(resetLessonProgress(root,{lesson:6}),/подтверждения/);
+  assert.deepEqual([parseLesson('06'),parseLesson(6),parseLesson('lesson-06'),parseLesson('12')],[6,6,6,12]);assert.throws(()=>parseLesson('шесть'),/не понял/);
+  // только прогресс: код ученика остаётся
+  const now=new Date('2026-12-12T12:00:00.000Z');
+  const result=await resetLessonProgress(root,{lesson:'06',confirmed:true,now});
+  assert.deepEqual(result,{lesson:'lesson-06',at:'2026-12-12T12:00:00.000Z',steps:2,evidence:3,number:6,exercise:null,backup:null});
+  const after=await read();
+  assert.deepEqual(Object.keys(after.lessons),['season-1/lesson-05']);assert.deepEqual(after.lessons['season-1/lesson-05'],before.lessons['season-1/lesson-05']);
+  assert.deepEqual(after.game,{'lesson-05':before.game['lesson-05']});
+  assert.match(await readFile(resolve(root,'student/backpack.js'),'utf8'),/sword/,'код ученика не тронут');
+  assert.deepEqual(await readResets(root),{'lesson-06':'2026-12-12T12:00:00.000Z'});
+  assert.deepEqual((await readStatus(root)).resets,{'lesson-06':'2026-12-12T12:00:00.000Z'});
+  // свидетельство после сброса начинает счёт заново
+  await applyEvidence(root,{lesson:'lesson-06',key:'tests',value:1,mode:'count'});
+  assert.equal((await read()).game['lesson-06'].tests,1);
+  // без --lesson берётся текущий урок; с code возвращается заготовка, работа уходит в backups/
+  await write();
+  const full=await resetLessonProgress(root,{code:true,confirmed:true,now:new Date('2026-12-12T12:05:00.000Z')});
+  assert.equal(full.number,6);assert.equal(full.exercise,'backpack');assert.equal(full.at,'2026-12-12T12:05:00.000Z');
+  assert.equal(await readFile(resolve(root,'student/backpack.js'),'utf8'),'// заготовка\n');
+  assert.match(await readFile(resolve(full.backup,'backpack.js'),'utf8'),/sword/,'прежняя работа сохранена');
+  assert.equal((await read()).lessons['season-1/lesson-06'],undefined);
+  // урок без lesson.json: прогресс сбрасывается, а код — отдельной командой; прогресс при отказе не тронут
+  assert.equal(await lessonExercise(root,2),null);
+  await write();
+  await assert.rejects(resetLessonProgress(root,{lesson:2,code:true,confirmed:true}),/нет lesson\.json/);
+  assert.deepEqual(await read(),before);
+  // сломанная отметка сброса не мешает
+  await writeFile(resolve(root,'.academy/reset.json'),'{"lesson-06": 5, "прочее": "x", "lesson-04": "2026-12-01T00:00:00.000Z"}');
+  assert.deepEqual(await readResets(root),{'lesson-04':'2026-12-01T00:00:00.000Z'});
 });

@@ -72,6 +72,7 @@
       "id": "three-times",
       "track": "main",
       "kind": "code",
+      "ref": ["arithmetic", "const-names"],
       "required": true,
       "minutes": "08–18",
       "title": {
@@ -116,6 +117,7 @@
       "id": "forge-recipe",
       "track": "main",
       "kind": "code",
+      "ref": ["function", "call"],
       "required": true,
       "minutes": "18–33",
       "title": {
@@ -196,6 +198,7 @@
       "id": "break-return",
       "track": "main",
       "kind": "code",
+      "ref": ["function", "call"],
       "required": false,
       "minutes": "30–33",
       "title": {
@@ -235,6 +238,7 @@
       "id": "onhit-ay",
       "track": "main",
       "kind": "code",
+      "ref": ["export", "function"],
       "required": true,
       "minutes": "33–45",
       "title": {
@@ -276,6 +280,7 @@
       "id": "counter-let",
       "track": "main",
       "kind": "code",
+      "ref": ["let-outside"],
       "required": true,
       "minutes": "50–62",
       "title": {
@@ -321,6 +326,7 @@
       "id": "armor",
       "track": "main",
       "kind": "code",
+      "ref": ["function", "export"],
       "required": true,
       "minutes": "62–72",
       "title": {
@@ -389,6 +395,7 @@
       "id": "spark",
       "track": "main",
       "kind": "code",
+      "ref": ["function", "arithmetic"],
       "required": true,
       "minutes": "62–72",
       "title": {
@@ -457,6 +464,7 @@
       "id": "lightning",
       "track": "main",
       "kind": "code",
+      "ref": ["function", "arithmetic"],
       "required": false,
       "minutes": "72–85",
       "title": {
@@ -569,6 +577,7 @@
       "id": "weapon-title",
       "track": "side",
       "kind": "code",
+      "ref": ["concat", "function"],
       "required": false,
       "title": {
         "ru": "Имя оружия"
@@ -619,6 +628,7 @@
       "id": "health-after-hit",
       "track": "side",
       "kind": "code",
+      "ref": ["function"],
       "required": false,
       "title": {
         "ru": "Здоровье не уходит в минус"
@@ -707,6 +717,7 @@
       "id": "secret-recipe",
       "track": "side",
       "kind": "code",
+      "ref": ["function"],
       "required": false,
       "title": {
         "ru": "Дуэль рецептов"
@@ -780,6 +791,7 @@
       "id": "home-formulas",
       "track": "home",
       "kind": "code",
+      "ref": ["function", "arithmetic"],
       "required": false,
       "title": {
         "ru": "Найди формулы по таблицам"

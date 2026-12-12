@@ -1,4 +1,4 @@
-import { FOREST_MAP, forestObstacles, workshopObstacles } from './forest.js';
+import { FOREST_MAP, forestObstacles, workshopObstacles, TRAIL_MAP, trailForestObstacles, tentObstacles } from './forest.js';
 
 export const TILE = 32;
 export const COLS = 30;
@@ -42,10 +42,19 @@ export function setArea(next) { area = next === 'forest' ? 'forest' : 'island'; 
 let workshopOpen = false;
 export function setWorkshopOpen(open) { workshopOpen = Boolean(open); }
 export const isWorkshopOpen = () => workshopOpen;
-const forestActive = () => workshopOpen ? [...forestObstacles, ...workshopObstacles] : forestObstacles;
+// Урок 06: проход к тайнику Древня меняет карту леса; лианы, завал, дверь и скала закрывают его, пока их не убрали.
+let trailOpen = false;
+let trailBlocks = [];
+export function setTrailOpen(open) { trailOpen = Boolean(open); if (!trailOpen) trailBlocks = []; }
+export const isTrailOpen = () => trailOpen;
+// Ширина мира: в уроке 06 лес продолжается подземельем, и карта шире экрана.
+export const worldWidth = () => area === 'forest' && trailOpen ? TRAIL_MAP[0].length * TILE : WIDTH;
+export function setTrailBlocks(blocks) { trailBlocks = blocks; }
+const forestBase = () => trailOpen ? [...trailForestObstacles, ...tentObstacles] : forestObstacles;
+const forestActive = () => workshopOpen ? [...forestBase(), ...workshopObstacles] : forestBase();
 export const currentArea = () => area;
 export const tileAt = (col, row) => {
-  if (area === 'forest') return FOREST_MAP[row]?.[col] ?? '#';
+  if (area === 'forest') return (trailOpen ? TRAIL_MAP : FOREST_MAP)[row]?.[col] ?? '#';
   const t = MAP[row]?.[col] ?? '#';
   return forgeOpen && t === '.' && FORGE_PATH.has(`${col},${row}`) ? '=' : t;
 };
@@ -89,7 +98,7 @@ export function canStand(x, y, radius = 9) {
   for (const [dx, dy] of [[-radius, -radius], [radius, -radius], [-radius, radius], [radius, radius]]) {
     if (terrainAt(x + dx, y + dy) === '#') return false;
   }
-  if (area === 'forest') return !forestActive().some(o => Math.hypot(x - o.x, y - o.y) < radius + o.radius);
+  if (area === 'forest') return !forestActive().some(o => Math.hypot(x - o.x, y - o.y) < radius + o.radius) && !trailBlocks.some(o => Math.hypot(x - o.x, y - o.y) < radius + o.radius);
   if (obstacles.some(o => Math.hypot(x - o.x, y - o.y) < radius + o.radius)) return false;
   return !forgeOpen || !forgeObstacles.some(o => Math.hypot(x - o.x, y - o.y) < radius + o.radius);
 }

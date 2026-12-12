@@ -1,9 +1,13 @@
-import { WIDTH, HEIGHT, TILE, COLS, ROWS, tileAt, obstacles, portal, FORGE_SITE, isForgeOpen, currentArea, setArea, activeObstacles } from '../world/island.js';
-import { FOREST_SIGN } from '../world/forest.js';
+import { WIDTH, HEIGHT, TILE, COLS, ROWS, tileAt, obstacles, portal, FORGE_SITE, isForgeOpen, isTrailOpen, currentArea, setArea, activeObstacles } from '../world/island.js';
+import { FOREST_SIGN, TENT, TRAIL, WORLD_COLS, DUNGEON_COL, DUNGEON_X } from '../world/forest.js';
+import { activeLights, heldWeapon, syncTrail, shrouded, drillQuestion, drillActive, runeProgress } from './game.js';
+import { ITEMS, BELT_SIZE, itemColor, DOOR } from './backpack.js';
 import { PHASE_STATS, PHASE_LABEL } from './forest.js';
 import { colorOf, STING_RANGE } from './artifact.js';
 import { attackPose } from './attack.js';
 
+// Сдвиг камеры по горизонтали: в уроке 06 мир шире экрана. Всё, что рисуется «в мире», сдвинуто на viewX.
+let viewX = 0;
 const hash = (x, y) => { const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return n - Math.floor(n); };
 const rect = (ctx, color, x, y, w, h) => { ctx.fillStyle = color; ctx.fillRect(Math.round(x), Math.round(y), w, h); };
 function shadow(ctx, x, y, w, h = 8) {
@@ -746,16 +750,24 @@ function drawForestDark(ctx, game, time) {
   darkLayer ??= Object.assign(document.createElement('canvas'), { width: WIDTH, height: HEIGHT });
   const d = darkLayer.getContext('2d');
   d.globalCompositeOperation = 'source-over'; d.clearRect(0, 0, WIDTH, HEIGHT);
-  d.fillStyle = `rgba(4, 10, 18, ${0.76 * (1 - game.forestGlow * 0.85)})`; d.fillRect(0, 0, WIDTH, HEIGHT);
+  // Урок 06: Древень повержен — лес заметно светлее, но проход к тайнику остаётся сумрачным.
+  d.fillStyle = `rgba(4, 10, 18, ${0.76 * (1 - Math.max(game.forestGlow, game.pack ? 0.3 : 0) * 0.85)})`; d.fillRect(0, 0, WIDTH, HEIGHT);
   d.globalCompositeOperation = 'destination-out';
-  const hole = (x, y, r, strength = 1) => {
-    if (r <= 0) return;
+  // Подземелье темнее леса: его освещают только герой, рой, факелы и находки.
+  if (game.pack && DUNGEON_X - viewX < WIDTH) {
+    const edge = DUNGEON_X - viewX, deep = d.createLinearGradient(edge - 70, 0, edge + 60, 0);
+    deep.addColorStop(0, 'rgba(3,5,10,0)'); deep.addColorStop(1, 'rgba(3,5,10,0.5)');
+    d.fillStyle = deep; d.fillRect(edge - 70, 0, 130, HEIGHT); d.fillStyle = 'rgba(3,5,10,0.5)'; d.fillRect(edge + 60, 0, Math.max(0, WIDTH - edge - 60), HEIGHT);
+  }
+  const hole = (worldX, y, r, strength = 1) => {
+    const x = worldX - viewX;
+    if (r <= 0 || x < -r || x > WIDTH + r) return;
     const g = d.createRadialGradient(x, y, 0, x, y, r);
     g.addColorStop(0, `rgba(0,0,0,${strength})`); g.addColorStop(0.75, `rgba(0,0,0,${strength * 0.8})`); g.addColorStop(1, 'rgba(0,0,0,0)');
     d.fillStyle = g; d.fillRect(x - r, y - r, r * 2, r * 2);
   };
-  const lights = game.workshop ? [...game.lanterns, game.workshop.light] : game.lanterns;
-  for (const l of lights) hole(l.x, l.y - 14, l.radius + Math.sin(time * 3 + l.x) * 2);
+  for (const l of activeLights(game)) hole(l.x, l.y - 14, l.radius + Math.sin(time * 3 + l.x) * 2);
+  if (game.pack) packLights(game.pack, hole, time);
   hole(game.player.x, game.player.y - 8, 60, 0.92);
   // Каждый светлячок освещает кусочек леса: чем больше рой, тем дальше видно.
   if (game.swarm && game.swarmReceived) {
@@ -815,11 +827,13 @@ function drawWeaponEffect(ctx, game, progress, time) {
 
 // Лес: вместо океана — чаща, вместо травы — мох, тропа из тёмной земли. Деревья-препятствия рисуются поверх.
 function makeForestTerrain() {
-  const layer = document.createElement('canvas'); layer.width = WIDTH; layer.height = HEIGHT;
+  const cols = isTrailOpen() ? WORLD_COLS : COLS;
+  const layer = document.createElement('canvas'); layer.width = cols * TILE; layer.height = HEIGHT;
   const ctx = layer.getContext('2d');
-  ctx.fillStyle = '#0b1a14'; ctx.fillRect(0, 0, WIDTH, HEIGHT);
-  for (let row = 0; row < ROWS; row++) for (let col = 0; col < COLS; col++) {
+  ctx.fillStyle = '#0b1a14'; ctx.fillRect(0, 0, layer.width, HEIGHT);
+  for (let row = 0; row < ROWS; row++) for (let col = 0; col < cols; col++) {
     const x = col * TILE, y = row * TILE, t = tileAt(col, row), h = hash(col + 7, row + 3);
+    if (col >= DUNGEON_COL) { dungeonTile(ctx, col, row, t); continue; }
     if (t === '#') {
       rect(ctx, ['#102a1c', '#0e2619', '#13301f'][Math.floor(h * 3)], x, y, TILE, TILE);
       rect(ctx, '#1a3a26', x + 4 + h * 10, y + 6, 10, 14); rect(ctx, '#0a1a12', x + 8 + h * 10, y + 18, 4, 10);
@@ -890,15 +904,18 @@ export function createRenderer(canvas) {
   const ctx = canvas.getContext('2d'); ctx.imageSmoothingEnabled = false;
   // Тропа к кузнице меняет рельеф, лес — другая карта: слой земли строится отдельно для каждого состояния.
   const terrains = {};
-  const terrain = () => terrains[`${currentArea()}:${isForgeOpen()}`] ??= makeTerrain();
+  const terrain = () => terrains[`${currentArea()}:${isForgeOpen()}:${isTrailOpen()}`] ??= makeTerrain();
   const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
   return function render(game, realTime) {
-    setArea(game.area ?? 'island');
+    setArea(game.area ?? 'island'); syncTrail(game);
     const forest = game.area === 'forest';
+    const hand = heldWeapon(game), heldItem = game.pack?.own && !hand ? game.pack.hand : null;
+    viewX = forest && game.pack ? Math.round(game.pack.camera) : 0;
     const ambientTime = motionPreference.matches ? 0 : realTime;
     const time = game.status === 'ready' ? ambientTime * 0.25 : game.time;
     ctx.save();
     if (game.shake > 0 && !motionPreference.matches) ctx.translate(Math.sin(realTime * 83) * 3, Math.cos(realTime * 71) * 3);
+    ctx.save(); ctx.translate(-viewX, 0);
     ctx.drawImage(terrain(), 0, 0);
     // Течение воды и пылинки создают движение даже в спокойной сцене.
     ctx.globalAlpha = 0.28;
@@ -907,7 +924,7 @@ export function createRenderer(canvas) {
       if (tileAt(Math.floor(x / TILE), Math.floor(y / TILE)) === '#') rect(ctx, '#8abbbb', x, y, 12, 1);
     }
     ctx.globalAlpha = 1;
-    if (forest) for (const l of game.workshop ? [...game.lanterns, game.workshop.light] : game.lanterns) drawLightRing(ctx, l, ambientTime);
+    if (forest) for (const l of activeLights(game)) drawLightRing(ctx, l, ambientTime);
     // Земля под бойцами: следы ударов и круги замаха — под спрайтами, чтобы босс стоял на своём круге.
     for (const m of game.slams ?? []) if (m.area === (game.area ?? 'island')) drawSlam(ctx, m);
     if (forest) drawTelegraph(ctx, game.treant, TELEGRAPH[game.treant?.phase] ?? TELEGRAPH.calm);
@@ -919,7 +936,8 @@ export function createRenderer(canvas) {
       ...game.forestCrystals.filter(c => !c.taken).map(c => ({ y: c.y, draw: () => drawCrystal(ctx, c.x, c.y, motionPreference.matches ? 0 : time, c.id + 40, true) })),
       { y: FOREST_SIGN.y, draw: () => drawForestSign(ctx) },
       ...(game.treant && !game.treant.defeated ? [{ y: game.treant.y, draw: () => drawTreant(ctx, game.treant, time) }] : []),
-      { y: game.player.y, draw: () => drawPlayer(ctx, game.player, time, game.dashTime, game.forgeSettings && game.weaponsReceived ? game.weapon : null, game.pulseWeapon && game.pulse > 0 ? 1 - game.pulse / 0.38 : 0) },
+      ...(game.pack ? trailDrawables(ctx, game, time, ambientTime) : []),
+      { y: game.player.y, draw: () => { drawPlayer(ctx, game.player, time, game.dashTime, hand, game.pulseWeapon && game.pulse > 0 ? 1 - game.pulse / 0.38 : 0); if (heldItem) drawHeld(ctx, game, heldItem, time); } },
     ] : [
       { y: portal.y, draw: () => drawPortal(ctx, game.collected >= game.config.crystalsToWin, time) },
       ...obstacles.filter(o => o.kind === 'tree').map(o => ({ y: o.y, draw: () => tree(ctx, o) })),
@@ -937,12 +955,16 @@ export function createRenderer(canvas) {
         { y: FORGE_SITE.gate.y, draw: () => drawGate(ctx, ambientTime, game.gateKey, game.gateOpen) },
         ...(game.spider && !game.spider.defeated ? [{ y: game.spider.y, draw: () => drawSpider(ctx, game.spider, time) }] : []),
       ] : []),
-      { y: game.player.y, draw: () => drawPlayer(ctx, game.player, time, game.dashTime, game.forgeSettings && game.weaponsReceived ? game.weapon : null, game.pulseWeapon && game.pulse > 0 ? 1 - game.pulse / 0.38 : 0) },
+      { y: game.player.y, draw: () => { drawPlayer(ctx, game.player, time, game.dashTime, hand, game.pulseWeapon && game.pulse > 0 ? 1 - game.pulse / 0.38 : 0); if (heldItem) drawHeld(ctx, game, heldItem, time); } },
     ];
     drawables.sort((a, b) => a.y - b.y).forEach(o => o.draw());
+    ctx.restore();
+    // Темнота и мгла рисуются по экрану, подписи и эффекты поверх них — снова в мире.
+    if (forest) { drawForestDark(ctx, game, ambientTime); if (game.pack) drawShrouds(ctx, game, ambientTime); }
+    ctx.save(); ctx.translate(-viewX, 0);
     if (forest) {
-      drawForestDark(ctx, game, ambientTime);
       if (game.treant && !game.treant.defeated) { treantEyes(ctx, game.treant); treantLabel(ctx, game.treant, game.player); }
+      if (game.pack) drawTrailOverlay(ctx, game, time, ambientTime);
     } else {
       if (game.player.webbed > 0) drawWebbed(ctx, game.player, time);
       for (const web of game.webs) drawWeb(ctx, web);
@@ -964,10 +986,15 @@ export function createRenderer(canvas) {
     for (const part of game.particles) { ctx.globalAlpha = Math.max(0, part.life / 0.7); rect(ctx, part.color, part.x, part.y, part.size ?? 3, part.size ?? 3); }
     ctx.globalAlpha = 1;
     for (const label of game.texts) {
-      ctx.globalAlpha = Math.min(1, label.life * 3); ctx.fillStyle = label.color; ctx.font = 'bold 14px monospace'; ctx.textAlign = 'center';
-      ctx.fillText(label.text, label.x, label.y);
+      if (label.x < viewX - 60 || label.x > viewX + WIDTH + 60) continue;
+      ctx.globalAlpha = Math.min(1, label.life * 3); ctx.font = 'bold 14px monospace'; ctx.textAlign = 'center';
+      // Длинные подписи вызовов (put(backpack, 0, key) → [...]) не уходят за край карты.
+      const half = ctx.measureText(label.text).width / 2 + 6, lx = Math.min(viewX + WIDTH - half, Math.max(viewX + half, label.x));
+      ctx.fillStyle = '#10181ccc'; ctx.fillText(label.text, lx + 1, label.y + 1);
+      ctx.fillStyle = label.color; ctx.fillText(label.text, lx, label.y);
     }
     ctx.globalAlpha = 1;
+    ctx.restore();
     for (let i = 0; i < 18; i++) {
       const x = (hash(i, 33) * WIDTH + Math.sin(ambientTime * 0.3 + i) * 12);
       const y = (hash(i, 72) * HEIGHT - ambientTime * 3 + HEIGHT * 20) % HEIGHT;
@@ -978,7 +1005,535 @@ export function createRenderer(canvas) {
     const vignette = ctx.createRadialGradient(WIDTH / 2, HEIGHT / 2, 180, WIDTH / 2, HEIGHT / 2, 620);
     vignette.addColorStop(0, '#071f2600'); vignette.addColorStop(1, '#082a315c');
     ctx.fillStyle = vignette; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    if (game.pack) { const camera = viewX; viewX = 0; drawBanner(ctx, game.pack); drawBelt(ctx, game, ambientTime); viewX = camera; }
     if (game.damageFlash > 0) { ctx.fillStyle = `rgba(237,105,79,${game.damageFlash * 0.4})`; ctx.fillRect(0, 0, WIDTH, HEIGHT); }
     ctx.restore();
   };
+}
+
+// ─── Урок 06: рюкзак ─────────────────────────────────────────────────────────────────────────────
+// Подпись с тёмной тенью; не уходит за край карты.
+function label(ctx, text, x, y, color = '#ffe9b8', font = 'bold 10px monospace') {
+  // Подпись предмета, который остался за краем экрана, не рисуется: иначе она липла бы к краю.
+  if (x < viewX - 30 || x > viewX + WIDTH + 30) return;
+  ctx.save(); ctx.font = font; ctx.textAlign = 'center';
+  const half = ctx.measureText(text).width / 2 + 4, lx = Math.round(Math.min(viewX + WIDTH - half, Math.max(viewX + half, x)));
+  ctx.fillStyle = '#10181c'; ctx.fillText(text, lx + 1, Math.round(y) + 1); ctx.fillStyle = color; ctx.fillText(text, lx, Math.round(y));
+  ctx.restore();
+}
+// Значки предметов пояса: меч, топор, молот, бомба в цвете ученика, динамит, ключ, зелье; незнакомое слово — «?».
+function itemIcon(ctx, name, x, y, color = 'white', s = 1, lit = 0) {
+  ctx.save(); ctx.translate(Math.round(x), Math.round(y)); ctx.scale(s, s);
+  const [main, light] = colorOf(color);
+  if (name === 'sword') {
+    rect(ctx, '#2b3340', -2, -11, 5, 16); rect(ctx, '#dfe6ee', -1, -10, 3, 14); rect(ctx, '#ffffff', 0, -9, 1, 11);
+    rect(ctx, '#2b3340', -6, 4, 13, 4); rect(ctx, '#c9a35c', -5, 5, 11, 2); rect(ctx, '#3b2a20', -2, 8, 5, 5); rect(ctx, '#8a6a3a', -1, 8, 3, 4);
+  } else if (name === 'axe') {
+    rect(ctx, '#3b2a20', -3, -10, 5, 22); rect(ctx, '#8a6a3a', -2, -9, 3, 20);
+    rect(ctx, '#2b3340', 1, -11, 10, 12); rect(ctx, '#c7ced6', 2, -10, 8, 10); rect(ctx, '#f0f4f7', 8, -9, 2, 8); rect(ctx, '#9aa4ad', 2, -5, 8, 2);
+  } else if (name === 'hammer') {
+    rect(ctx, '#3b2a20', -2, -5, 5, 17); rect(ctx, '#8a6a3a', -1, -4, 3, 15);
+    rect(ctx, '#2b3340', -9, -12, 19, 11); rect(ctx, '#9fb1c4', -8, -11, 17, 9); rect(ctx, '#7d8d9e', -8, -5, 17, 2); rect(ctx, '#d8f1ff', -6, -10, 5, 3);
+  } else if (name === 'bomb') {
+    rect(ctx, '#1b2228', -7, -5, 14, 13); rect(ctx, '#1b2228', -5, -7, 10, 17);
+    rect(ctx, main, -6, -4, 12, 11); rect(ctx, main, -4, -6, 8, 15); rect(ctx, '#1b222855', -1, 3, 7, 5); rect(ctx, light, -4, -4, 3, 3);
+    rect(ctx, '#4a4038', -2, -10, 4, 4); rect(ctx, '#c9a35c', 1, -13, 2, 4); rect(ctx, '#c9a35c', 3, -14, 2, 2);
+    if (lit) { rect(ctx, '#fff6cf', 4, -17, 3, 3); rect(ctx, '#ffd36e', 3 + (lit > 0.5 ? 2 : 0), -18, 2, 2); }
+  } else if (name === 'dynamite') {
+    rect(ctx, '#1b2228', -9, -7, 18, 16);
+    for (const dx of [-8, -2, 4]) { rect(ctx, main, dx, -6, 5, 14); rect(ctx, light, dx + 1, -5, 1, 11); }
+    rect(ctx, '#e9dcc0', -9, -1, 18, 3); rect(ctx, '#c9a35c', 0, -11, 2, 5); rect(ctx, '#c9a35c', 2, -12, 2, 2);
+    if (lit) rect(ctx, '#fff6cf', 3, -15, 3, 3);
+  } else if (name === 'key') {
+    rect(ctx, '#8a6a1a', -10, -6, 10, 12); rect(ctx, '#ffd36e', -9, -5, 8, 10); rect(ctx, '#18252b', -7, -3, 4, 6); rect(ctx, '#fff3c4', -9, -5, 3, 2);
+    rect(ctx, '#8a6a1a', 0, -2, 11, 4); rect(ctx, '#ffd36e', 0, -1, 10, 2); rect(ctx, '#8a6a1a', 5, 1, 3, 5); rect(ctx, '#ffd36e', 6, 1, 1, 4); rect(ctx, '#8a6a1a', 8, 1, 3, 4); rect(ctx, '#ffd36e', 9, 1, 1, 3);
+  } else if (name === 'potion') {
+    rect(ctx, '#3b2a20', -3, -13, 6, 4); rect(ctx, '#2b3340', -3, -10, 6, 6); rect(ctx, '#d8eef5', -2, -9, 4, 5);
+    rect(ctx, '#2b3340', -8, -5, 16, 16); rect(ctx, '#d8eef5', -7, -4, 14, 14); rect(ctx, main, -7, 1, 14, 9); rect(ctx, light, -5, 3, 3, 3); rect(ctx, '#ffffff', -5, -2, 2, 2);
+  } else {
+    rect(ctx, '#2b3340', -9, -10, 18, 20); rect(ctx, '#3d4c52', -8, -9, 16, 18);
+    ctx.fillStyle = '#d8dccf'; ctx.font = 'bold 15px monospace'; ctx.textAlign = 'center'; ctx.fillText('?', 0, 5);
+  }
+  ctx.restore();
+}
+const knownItem = (pack, item) => Boolean(ITEMS[item]) && !(item === 'dynamite' && !pack.dynamite);
+// Предмет в руке героя, когда это не оружие: бомба, ключ или зелье.
+function drawHeld(ctx, game, item, time) {
+  const p = game.player, pack = game.pack;
+  if (!knownItem(pack, item) || ITEMS[item].kind === 'weapon') return;
+  const bob = p.moving ? Math.sin(time * 17) : 0;
+  itemIcon(ctx, item, p.x + p.facing * 14, p.y - 15 + bob, itemColor(item, pack.bomb, pack.dynamite), 0.8);
+}
+function drawTent(ctx, time) {
+  const { hut, sign } = TENT, x = hut.x, y = hut.y;
+  shadow(ctx, x, y + 2, 48, 7);
+  for (let i = 0; i < 13; i++) { const w = 90 - i * 7, top = y - 5 - i * 5; rect(ctx, i % 2 ? '#c9b178' : '#b79f66', x - w / 2, top, w, 5); rect(ctx, '#e0cc98', x - w / 2, top, 3, 5); }
+  rect(ctx, '#8a7445', x - 46, y - 2, 92, 3);
+  for (let i = 0; i < 8; i++) { const w = 28 - i * 3.5; rect(ctx, '#2e241b', x - w / 2, y - 3 - i * 5, w, 5); }
+  rect(ctx, '#4a3b2c', x - 1, y - 38, 2, 36);
+  rect(ctx, '#5a4634', x - 1, y - 84, 3, 18);
+  const wave = Math.sin(time * 4) > 0 ? 0 : 1;
+  rect(ctx, '#d56950', x + 2, y - 84 + wave, 15, 8); rect(ctx, '#ed9670', x + 2, y - 84 + wave, 15, 2); rect(ctx, '#ffe2af', x + 7, y - 81 + wave, 4, 3);
+  rect(ctx, '#5a4634', x - 50, y - 5, 3, 7); rect(ctx, '#5a4634', x + 47, y - 5, 3, 7);
+  // ящики и рюкзак у входа
+  rect(ctx, '#5a4030', x + 28, y - 12, 14, 12); rect(ctx, '#7a5a40', x + 29, y - 11, 12, 3); rect(ctx, '#3b2a20', x + 34, y - 12, 2, 12);
+  rect(ctx, '#738568', x - 40, y - 13, 12, 13); rect(ctx, '#8fa27f', x - 39, y - 12, 10, 3); rect(ctx, '#d56950', x - 37, y - 7, 6, 3);
+  shadow(ctx, sign.x, sign.y + 1, 8, 3);
+  rect(ctx, '#6b4a35', sign.x - 2, sign.y - 24, 4, 24); rect(ctx, '#a07a4a', sign.x - 27, sign.y - 34, 54, 13); rect(ctx, '#c49a62', sign.x - 25, sign.y - 32, 50, 2);
+  ctx.fillStyle = '#2b2620'; ctx.font = 'bold 9px monospace'; ctx.textAlign = 'center'; ctx.fillText('ПАЛАТКА', sign.x, sign.y - 24);
+}
+function drawBench(ctx, pack, time) {
+  const { bench } = TENT;
+  shadow(ctx, bench.x, bench.y + 1, 18, 4);
+  rect(ctx, '#4a3426', bench.x - 15, bench.y - 8, 4, 9); rect(ctx, '#4a3426', bench.x + 11, bench.y - 8, 4, 9);
+  rect(ctx, '#5a4030', bench.x - 18, bench.y - 14, 36, 6); rect(ctx, '#7a5a40', bench.x - 16, bench.y - 16, 32, 3);
+  rect(ctx, '#3b2a20', bench.x - 14, bench.y - 20, 7, 4); rect(ctx, '#9aa4ad', bench.x - 13, bench.y - 22, 5, 2);
+  if (pack.bomb) itemIcon(ctx, 'bomb', bench.x + 3, bench.y - 24 + Math.sin(time * 2) * 0.6, pack.bomb.color, 1.25);
+  else { ctx.save(); ctx.strokeStyle = 'rgba(240,230,200,0.45)'; ctx.setLineDash([3, 3]); ctx.lineWidth = 1; ctx.strokeRect(bench.x - 4.5, bench.y - 31.5, 15, 15); ctx.restore(); }
+}
+function drawCampfire(ctx, time) {
+  const { fire } = TENT, x = fire.x, y = fire.y;
+  shadow(ctx, x, y + 1, 12, 4);
+  for (const [dx, dy] of [[-9, 0], [-5, 4], [2, 5], [8, 2], [9, -3], [-10, -4]]) rect(ctx, '#748584', x + dx - 2, y + dy - 2, 5, 4);
+  rect(ctx, '#3b2a20', x - 8, y - 3, 16, 4); rect(ctx, '#5a4030', x - 6, y - 5, 12, 3);
+  const f = Math.sin(time * 11) * 1.5, g = Math.cos(time * 7) * 1.5;
+  rect(ctx, '#ff7a3a', x - 5, y - 14 + g, 10, 11); rect(ctx, '#ffb84a', x - 3, y - 18 + f, 6, 13); rect(ctx, '#fff3c4', x - 1, y - 13 + g, 3, 7);
+  rect(ctx, '#ff9f43', x - 6 + f, y - 9, 2, 4); rect(ctx, '#ff9f43', x + 5 - g, y - 11, 2, 4);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  const glow = ctx.createRadialGradient(x, y - 8, 2, x, y - 8, 46);
+  glow.addColorStop(0, `rgba(255,170,90,${0.2 + Math.sin(time * 5) * 0.04})`); glow.addColorStop(1, 'rgba(255,170,90,0)');
+  ctx.fillStyle = glow; ctx.fillRect(x - 46, y - 54, 92, 92); ctx.restore();
+}
+function drawStump(ctx, time) {
+  const { x, y } = TRAIL.stump;
+  shadow(ctx, x, y + 2, 22, 6);
+  rect(ctx, '#3a2a1e', x - 20, y - 2, 8, 6); rect(ctx, '#3a2a1e', x + 12, y - 2, 9, 6); rect(ctx, '#3a2a1e', x - 5, y + 1, 10, 5);
+  rect(ctx, '#4a3626', x - 15, y - 18, 30, 20); rect(ctx, '#5c4530', x - 13, y - 16, 5, 16); rect(ctx, '#33251a', x + 7, y - 16, 6, 16);
+  rect(ctx, '#8a6a4a', x - 16, y - 24, 32, 8); rect(ctx, '#b8946a', x - 14, y - 23, 28, 6); rect(ctx, '#8a6a4a', x - 9, y - 22, 18, 4); rect(ctx, '#b8946a', x - 5, y - 21, 10, 2);
+  rect(ctx, '#4f8f52', x - 16, y - 12, 6, 4); rect(ctx, '#4f8f52', x + 9, y - 6, 7, 4);
+  // росток: лес оживает
+  const sway = Math.sin(time * 2) * 1.2;
+  rect(ctx, '#4f8f52', x + 2, y - 33, 2, 10); rect(ctx, '#7fe08a', x + 4 + sway, y - 36, 6, 4); rect(ctx, '#7fe08a', x - 4 + sway, y - 32, 6, 4);
+}
+function boulder(ctx, x, y, scale = 1) { ctx.save(); ctx.translate(Math.round(x), Math.round(y)); ctx.scale(scale, scale); rock(ctx, { x: 0, y: 0 }); ctx.restore(); }
+// Камни: пробный у палатки (с мишенью), завал в проходе и скала в южном тупике. Разбитый камень — щебень на земле.
+function drawRock(ctx, r, time) {
+  const { x, y } = r;
+  if (r.broken) {
+    for (const [dx, dy, w] of [[-14, 2, 6], [-5, 6, 5], [6, 3, 7], [13, 7, 4], [-9, -3, 4], [2, -2, 5]]) { rect(ctx, '#485b5e', x + dx, y + dy - 3, w, 4); rect(ctx, '#9aa6a0', x + dx, y + dy - 4, w - 2, 2); }
+    return;
+  }
+  const jolt = r.flash > 0 ? Math.sin(time * 90) * 1.5 : 0;
+  if (r.key === 'pile') { boulder(ctx, x - 9 + jolt, y - 2, 0.85); boulder(ctx, x + 9 + jolt, y + 1, 0.85); boulder(ctx, x + jolt, y - 14, 0.8); boulder(ctx, x - 1 + jolt, y + 10, 0.9); }
+  else if (r.key === 'cliff') { boulder(ctx, x + jolt, y + 8, 1.45); rect(ctx, '#5fa36a', x - 12, y - 22, 9, 4); rect(ctx, '#3c7a48', x + 5, y - 6, 8, 3); }
+  else {
+    boulder(ctx, x + jolt, y + 2, 1.05);
+    rect(ctx, '#f4f7ff', x - 6 + jolt, y - 19, 11, 11); rect(ctx, '#d56950', x - 4 + jolt, y - 17, 7, 7); rect(ctx, '#f4f7ff', x - 2 + jolt, y - 15, 3, 3);
+  }
+  if (r.flash > 0) { ctx.save(); ctx.globalAlpha = Math.min(0.6, r.flash * 2); rect(ctx, '#ffffff', x - 18, y - 28, 36, 34); ctx.restore(); }
+}
+// Лианы закрывают проход в стене чащи: плети качаются; срезанные — обрубки по краям.
+function drawLianas(ctx, l, time) {
+  const x = l.x, y = l.y, shake = l.shake > 0 ? Math.sin(time * 60) * 2 : 0;
+  rect(ctx, '#2a4a2a', x - 17, y - 26, 34, 5); rect(ctx, '#3c6a3a', x - 16, y - 25, 32, 2);
+  for (let i = 0; i < 7; i++) {
+    const sx = x - 15 + i * 5, sway = Math.sin(time * 1.8 + i * 1.3) * 1.5 + shake, length = l.cut ? 7 + (i % 3) * 3 : 38 + (i % 2) * 5;
+    rect(ctx, i % 2 ? '#2f6b34' : '#3c8242', sx + (l.cut ? 0 : sway * 0.4), y - 22, 3, length);
+    if (l.cut) continue;
+    for (let k = 0; k < 4; k++) rect(ctx, k % 2 ? '#7fe08a' : '#5fbf6a', sx + (k % 2 ? 3 : -3) + sway * (k + 1) / 4, y - 16 + k * 9 + (i % 2) * 3, 4, 3);
+  }
+  if (l.cut) for (const [dx, dy] of [[-10, 12], [-2, 15], [7, 11], [12, 16]]) { rect(ctx, '#3c8242', x + dx, y + dy, 6, 2); rect(ctx, '#7fe08a', x + dx + 1, y + dy - 1, 3, 2); }
+}
+// Дверь тайника: каменная плита с руной-замком в арке. Открытая — плита ушла в землю, из проёма льётся свет.
+function drawDoor(ctx, door, time) {
+  const x = door.x, y = door.y, shake = door.shake > 0 ? Math.sin(time * 70) * 1.5 : 0;
+  rect(ctx, '#4b5560', x - 20, y - 30, 7, 46); rect(ctx, '#4b5560', x + 13, y - 30, 7, 46); rect(ctx, '#6b7682', x - 19, y - 29, 3, 44); rect(ctx, '#6b7682', x + 14, y - 29, 3, 44);
+  rect(ctx, '#4b5560', x - 22, y - 36, 44, 8); rect(ctx, '#7d8894', x - 20, y - 35, 40, 3);
+  const drop = Math.round(door.glow * 30);
+  if (door.open) {
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const g = ctx.createRadialGradient(x, y - 4, 2, x, y - 4, 40);
+    g.addColorStop(0, `rgba(255,226,138,${0.35 * door.glow})`); g.addColorStop(1, 'rgba(255,226,138,0)');
+    ctx.fillStyle = g; ctx.fillRect(x - 40, y - 44, 80, 80); ctx.restore();
+  }
+  if (drop < 30) {
+    const top = y - 28 + drop, h = 44 - drop;
+    rect(ctx, '#5c6672', x - 13 + shake, top, 26, h); rect(ctx, '#85909c', x - 12 + shake, top + 1, 24, 3); rect(ctx, '#49525c', x - 13 + shake, top + h - 3, 26, 3);
+    if (h > 26) {
+      const pulse = 0.6 + Math.sin(time * 3) * 0.25;
+      ctx.save(); ctx.globalAlpha = pulse; rect(ctx, '#ffd36e', x - 4 + shake, top + 10, 8, 8); rect(ctx, '#ffd36e', x - 1 + shake, top + 18, 3, 7); ctx.restore();
+      rect(ctx, '#3a2a10', x - 1 + shake, top + 13, 3, 3);
+    }
+  } else { rect(ctx, '#49525c', x - 13, y + 12, 26, 3); }
+}
+function drawChest(ctx, chest, time) {
+  const { x, y } = chest;
+  shadow(ctx, x, y + 2, 18, 5);
+  rect(ctx, '#3b2716', x - 15, y - 14, 30, 16); rect(ctx, '#6b4526', x - 14, y - 13, 28, 14); rect(ctx, '#8a5c34', x - 14, y - 13, 28, 3);
+  rect(ctx, '#c9a35c', x - 15, y - 8, 30, 2); rect(ctx, '#c9a35c', x - 12, y - 14, 3, 16); rect(ctx, '#c9a35c', x + 9, y - 14, 3, 16);
+  if (!chest.open) {
+    rect(ctx, '#3b2716', x - 16, y - 23, 32, 10); rect(ctx, '#7a5230', x - 15, y - 22, 30, 8); rect(ctx, '#9a6c40', x - 15, y - 22, 30, 2); rect(ctx, '#c9a35c', x - 16, y - 16, 32, 2);
+    rect(ctx, '#ffd36e', x - 3, y - 17, 6, 7); rect(ctx, '#3a2a10', x - 1, y - 14, 2, 3);
+    return;
+  }
+  const k = Math.min(1, chest.t / 0.4);
+  rect(ctx, '#3b2716', x - 16, y - 24 - k * 12, 32, 6); rect(ctx, '#7a5230', x - 15, y - 23 - k * 12, 30, 4); rect(ctx, '#c9a35c', x - 16, y - 19 - k * 12, 32, 2);
+  rect(ctx, '#ffe28a', x - 12, y - 15, 24, 4); rect(ctx, '#fff6cf', x - 8, y - 16, 5, 3); rect(ctx, '#a4ffdf', x + 2, y - 17, 5, 4); rect(ctx, '#ff8ad4', x - 2, y - 17, 3, 3);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(x, y - 18, 2, x, y - 18, 50);
+  g.addColorStop(0, `rgba(255,226,138,${0.4 + Math.sin(time * 4) * 0.08})`); g.addColorStop(1, 'rgba(255,226,138,0)');
+  ctx.fillStyle = g; ctx.fillRect(x - 50, y - 68, 100, 100); ctx.restore();
+  for (let i = 0; i < 5; i++) { const t = (time * 0.6 + i * 0.2) % 1; ctx.globalAlpha = 1 - t; rect(ctx, i % 2 ? '#fff6cf' : '#a4ffdf', x - 12 + i * 6 + Math.sin(time * 3 + i) * 2, y - 18 - t * 34, 2, 2); }
+  ctx.globalAlpha = 1;
+}
+function drawTablet(ctx) {
+  const { x, y } = TRAIL.tablet;
+  shadow(ctx, x, y + 1, 10, 4);
+  rect(ctx, '#49525c', x - 9, y - 22, 18, 23); rect(ctx, '#7d8894', x - 8, y - 21, 16, 21); rect(ctx, '#9aa5b0', x - 8, y - 21, 16, 3);
+  for (let i = 0; i < 4; i++) rect(ctx, '#49525c', x - 5, y - 15 + i * 4, i % 2 ? 8 : 10, 1);
+  rect(ctx, '#5fa36a', x - 9, y - 3, 6, 3);
+}
+// Находка лежит на земле и покачивается; выпавшая из рюкзака — вылетает от героя дугой.
+function pickupPosition(q, time) {
+  const k = q.from ? Math.min(1, q.age / 0.3) : 1;
+  const x = q.from ? q.from.x + (q.x - q.from.x) * k : q.x, y = q.from ? q.from.y + (q.y - q.from.y) * k - Math.sin(k * Math.PI) * 18 : q.y;
+  return { x, y: y - 10 + (k === 1 ? Math.sin(time * 3 + q.id) * 2 : 0) };
+}
+function drawPickup(ctx, q, pack, time) {
+  const pos = pickupPosition(q, time), [main] = colorOf(q.color);
+  shadow(ctx, q.x, q.y + 1, 9, 3);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(pos.x, pos.y, 1, pos.x, pos.y, 20);
+  g.addColorStop(0, `rgba(${rgb(main)},${0.32 + Math.sin(time * 4 + q.id) * 0.08})`); g.addColorStop(1, `rgba(${rgb(main)},0)`);
+  ctx.fillStyle = g; ctx.fillRect(pos.x - 20, pos.y - 20, 40, 40); ctx.restore();
+  itemIcon(ctx, q.name, pos.x, pos.y, q.color, 1.1);
+}
+// Бомба: летит дугой, лежит с горящим фитилём. Круг на земле показывает, куда достанет взрыв.
+function bombPosition(b) {
+  const k = Math.min(1, b.t / b.flight);
+  return { x: b.from.x + (b.to.x - b.from.x) * k, y: b.from.y + (b.to.y - b.from.y) * k - Math.sin(k * Math.PI) * 38, k };
+}
+function drawBombRing(ctx, b, time) {
+  if (!b.landed) return;
+  const [main] = colorOf(b.color), k = 1 - Math.max(0, b.fuse) / b.total;
+  ctx.save(); ctx.strokeStyle = `rgba(${rgb(main)},${0.35 + k * 0.4})`; ctx.lineWidth = 2; ctx.setLineDash([5, 5]); ctx.lineDashOffset = -time * 20;
+  ctx.beginPath(); ctx.ellipse(b.x, b.y, b.radius, b.radius * 0.82, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = `rgba(${rgb(main)},${0.05 + k * 0.1})`; ctx.beginPath(); ctx.ellipse(b.x, b.y, b.radius * k, b.radius * 0.82 * k, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+function drawBomb(ctx, b, time) {
+  const pos = b.landed ? { x: b.x, y: b.y } : bombPosition(b);
+  const left = Math.max(0, b.fuse), urgency = b.landed ? 1 - left / b.total : 0;
+  const pulse = b.landed ? 1 + Math.sin(time * (8 + urgency * 22)) * (0.05 + urgency * 0.1) : 1;
+  if (b.landed) shadow(ctx, b.x, b.y + 1, 9, 3);
+  itemIcon(ctx, b.kind, pos.x, pos.y - 8, b.color, 1.15 * pulse, 0.3 + (Math.sin(time * 30) > 0 ? 0.5 : 0));
+}
+function packLights(pack, hole, time) {
+  for (const q of pack.pickups) if (!shrouded(pack, q.x)) hole(q.x, q.y - 8, q.name === 'key' || q.name === 'potion' ? 56 : 28, 0.8);
+  if (!shrouded(pack, pack.door.x - 30)) hole(pack.door.x, pack.door.y - 10, 46 + pack.door.glow * 30, 0.6);
+  if (!shrouded(pack, pack.chest.x)) hole(pack.chest.x, pack.chest.y - 12, pack.chest.open ? 130 : 46, pack.chest.open ? 0.95 : 0.55);
+  hole(TRAIL.stump.x, TRAIL.stump.y - 12, 44, 0.45);
+  if (!pack.lianas.cut) hole(pack.lianas.x - 8, pack.lianas.y - 4, 46, 0.55);
+  for (const r of Object.values(pack.rocks)) if (!r.broken && !shrouded(pack, r.x - 30)) hole(r.x, r.y - 8, 46, 0.5);
+  for (const torch of pack.torches) if (torch.lit > 0) hole(torch.x, torch.y + 30, (92 + Math.sin(time * 7 + torch.x) * 4) * torch.lit, 0.88);
+  for (const b of pack.bombs) hole(b.x, b.y - 8, 40 + Math.sin(time * 20) * 3, 0.75);
+  for (const blast of pack.blasts) hole(blast.x, blast.y, blast.r * 1.7, Math.min(1, blast.life / blast.max * 1.4));
+  for (const plate of TRAIL.plates) hole(plate.x, plate.y - 12, 46, 0.6);
+  if (!pack.drill.passed) hole(pack.grate.x, pack.grate.y - 8, 40, 0.45);
+  if (pack.drill.done && pack.own) hole(TRAIL.rune.x, TRAIL.rune.y - 6, 34, 0.5);
+}
+// Зал плит: каменные плиты. На первых трёх лежит то, что ученик написал в массиве, четвёртая треснула и пуста.
+// Пока идёт испытание, плита показывает что-то одно — предмет или номер; второе ученик вычисляет сам.
+// Сразу после ответа плита на миг показывает и то и другое; пройденный зал подписан целиком.
+const plateShows = (pack, index, what) => !pack.own || pack.drill.done || pack.drill.flash?.plate === index || drillQuestion(pack).show === what;
+function drawPlate(ctx, pack, plate) {
+  const { x, y, index } = plate, empty = index >= BELT_SIZE, flash = pack.drill.flash?.plate === index ? pack.drill.flash : null;
+  rect(ctx, '#161924', x - 20, y - 10, 40, 26); rect(ctx, empty ? '#3b4050' : '#4c556c', x - 18, y - 13, 36, 25); rect(ctx, empty ? '#4c5263' : '#66708c', x - 18, y - 13, 36, 2); rect(ctx, '#2a2f40', x - 18, y + 10, 36, 2);
+  if (empty) { rect(ctx, '#1d2030', x - 6, y - 12, 1, 9); rect(ctx, '#1d2030', x - 6, y - 4, 7, 1); rect(ctx, '#1d2030', x, y - 4, 1, 10); rect(ctx, '#1d2030', x + 8, y - 9, 1, 6); }
+  else { rect(ctx, '#6ff2ff', x - 14, y - 9, 2, 2); rect(ctx, '#6ff2ff', x + 12, y - 9, 2, 2); rect(ctx, '#6ff2ff', x - 14, y + 5, 2, 2); rect(ctx, '#6ff2ff', x + 12, y + 5, 2, 2); }
+  // герой стоит на плите: полоска показывает, что ответ вот-вот засчитается
+  if (pack.drill.plate === index && pack.drill.armed && !pack.drill.done && pack.drill.dwell > 0) rect(ctx, '#ffe7a3', x - 16, y + 13, Math.round(32 * Math.min(1, pack.drill.dwell / 0.4)), 2);
+  if (flash) { ctx.save(); ctx.globalAlpha = Math.max(0, 0.7 - flash.t * 0.5); rect(ctx, flash.ok ? '#8dffb0' : '#ff8a7a', x - 18, y - 13, 36, 25); ctx.restore(); }
+}
+function drawPlateItem(ctx, pack, plate, time) {
+  const item = pack.own ? pack.belt[plate.index] : undefined;
+  if (item === undefined || !plateShows(pack, plate.index, 'items')) return;
+  itemIcon(ctx, knownItem(pack, item) ? item : '?', plate.x, plate.y - 30 + Math.sin(time * 2.4 + plate.index) * 2, itemColor(item, pack.bomb, pack.dynamite), 1.25);
+}
+// Руна повтора: круглый камень со спиралью в полу зала. Светится, когда зал пройден и его можно пройти ещё раз;
+// пока идёт испытание, руна тёмная. Полоска под ней растёт, пока герой стоит на руне.
+function drawRune(ctx, pack, time) {
+  const { x, y } = TRAIL.rune, ready = pack.drill.done && pack.own, glow = ready ? 0.55 + Math.sin(time * 2.2) * 0.25 : 0;
+  rect(ctx, '#161924', x - 13, y - 7, 26, 16); rect(ctx, '#3b4050', x - 11, y - 9, 22, 16); rect(ctx, '#161924', x - 13, y - 5, 2, 10); rect(ctx, '#161924', x + 11, y - 5, 2, 10);
+  rect(ctx, ready ? '#4c556c' : '#333848', x - 9, y - 7, 18, 12);
+  const ink = ready ? `rgba(111,242,255,${0.5 + glow * 0.5})` : '#20232f';
+  // спираль-стрелка «ещё раз»
+  rect(ctx, ink, x - 5, y - 5, 9, 2); rect(ctx, ink, x + 3, y - 5, 2, 7); rect(ctx, ink, x - 3, y, 8, 2); rect(ctx, ink, x - 5, y - 3, 2, 3); rect(ctx, ink, x - 7, y - 2, 6, 1); rect(ctx, ink, x - 5, y - 1, 2, 1);
+  const progress = runeProgress(pack);
+  if (progress > 0 && pack.drill.rune.armed) rect(ctx, '#ffe7a3', x - 11, y + 9, Math.round(22 * progress), 2);
+}
+// Решётка на выходе из зала плит: уходит в пол, когда испытание пройдено.
+function drawGrate(ctx, grate) {
+  const { x, y } = grate, drop = Math.round(grate.open * 40);
+  rect(ctx, '#232838', x - 19, y - 30, 6, 46); rect(ctx, '#232838', x + 13, y - 30, 6, 46); rect(ctx, '#3a4156', x - 18, y - 29, 2, 44); rect(ctx, '#3a4156', x + 14, y - 29, 2, 44);
+  rect(ctx, '#232838', x - 21, y - 36, 42, 7); rect(ctx, '#4a5268', x - 19, y - 35, 38, 2);
+  if (drop >= 40) { rect(ctx, '#0d0f16', x - 13, y + 12, 26, 3); return; }
+  for (let i = 0; i < 5; i++) { rect(ctx, '#0d0f16', x - 12 + i * 5.5, y - 28 + drop, 4, 42 - drop); rect(ctx, '#7b849a', x - 12 + i * 5.5, y - 28 + drop, 1, 42 - drop); }
+  if (drop < 14) { rect(ctx, '#0d0f16', x - 13, y - 16 + drop, 26, 3); rect(ctx, '#7b849a', x - 13, y - 16 + drop, 26, 1); }
+  rect(ctx, '#0d0f16', x - 13, y + 2, 26, 3); rect(ctx, '#7b849a', x - 13, y + 2, 26, 1);
+}
+// Камень подземелья: стены из грубой скалы с кладкой над полом, пол из плит, тропа из светлых стёртых плит.
+function dungeonTile(ctx, col, row, t) {
+  const x = col * TILE, y = row * TILE, h = hash(col + 3, row + 11);
+  if (t === '#') {
+    rect(ctx, ['#12141c', '#151823', '#10121a'][Math.floor(h * 3)], x, y, TILE, TILE);
+    if (h > 0.45) rect(ctx, '#1b1f2c', x + 5 + h * 12, y + 7, 10, 5);
+    if (h < 0.3) rect(ctx, '#0b0c12', x + 16, y + 18, 8, 4);
+    if (tileAt(col, row + 1) !== '#') {
+      // лицевая сторона стены над полом: два ряда кладки и мох
+      rect(ctx, '#2a2f40', x, y + 6, TILE, 26); rect(ctx, '#3a4156', x, y + 6, TILE, 2);
+      rect(ctx, '#1c2030', x, y + 18, TILE, 1); rect(ctx, '#1c2030', x + (col % 2 ? 10 : 22), y + 8, 1, 10); rect(ctx, '#1c2030', x + (col % 2 ? 22 : 8), y + 19, 1, 11);
+      rect(ctx, '#0d0f16', x, y + 30, TILE, 2);
+      if (h > 0.62) { rect(ctx, '#3f6b4a', x + 3 + h * 12, y + 7, 8, 3); rect(ctx, '#356040', x + 6 + h * 12, y + 10, 2, 7); }
+    }
+    return;
+  }
+  const path = t === '=';
+  rect(ctx, path ? ['#4b5162', '#4f5567', '#474d5d'][Math.floor(h * 3)] : ['#343947', '#383e4d', '#303542'][Math.floor(h * 3)], x, y, TILE, TILE);
+  const shift = row % 2 ? 0 : 16;
+  rect(ctx, '#232733', x, y, TILE, 1); rect(ctx, '#232733', x + shift, y, 1, TILE); rect(ctx, '#232733', x, y + 16, TILE, 1); rect(ctx, '#232733', x + (shift ? 0 : 16), y + 16, 1, 16);
+  rect(ctx, path ? '#5d6477' : '#424959', x + shift + 2, y + 2, 11, 1);
+  if (h > 0.8) { rect(ctx, '#232733', x + 6, y + 9, 9, 1); rect(ctx, '#232733', x + 14, y + 10, 1, 5); }
+  if (h < 0.1 && !path) { rect(ctx, '#56657a', x + 19, y + 21, 6, 4); rect(ctx, '#7d8fa0', x + 20, y + 21, 3, 1); }
+  if (h > 0.94 && !path) { rect(ctx, '#2a8f9a', x + 11, y + 20, 2, 6); rect(ctx, '#6ff2ff', x + 8, y + 16, 8, 4); rect(ctx, '#dcfcff', x + 10, y + 17, 2, 1); rect(ctx, '#2a8f9a', x + 20, y + 23, 2, 4); rect(ctx, '#6ff2ff', x + 18, y + 21, 6, 3); }
+  // тень от стены на плитах под ней
+  if (tileAt(col, row - 1) === '#') { ctx.fillStyle = 'rgba(6,8,14,0.45)'; ctx.fillRect(x, y, TILE, 7); }
+}
+// Столбы у входа в подземелье: тропа проходит между ними, руны на них светятся.
+function drawGatePost(ctx, y, time) {
+  const x = DUNGEON_X;
+  shadow(ctx, x, y + 1, 12, 4);
+  rect(ctx, '#232838', x - 10, y - 30, 20, 30); rect(ctx, '#3a4156', x - 9, y - 29, 18, 3); rect(ctx, '#2e3446', x - 8, y - 26, 16, 24);
+  rect(ctx, '#4a5268', x - 12, y - 34, 24, 5); rect(ctx, '#1a1d29', x - 11, y - 3, 22, 4);
+  const pulse = 0.55 + Math.sin(time * 2.4 + y) * 0.3;
+  ctx.save(); ctx.globalAlpha = pulse; rect(ctx, '#6ff2ff', x - 2, y - 22, 4, 4); rect(ctx, '#6ff2ff', x - 4, y - 16, 8, 2); rect(ctx, '#6ff2ff', x - 1, y - 14, 2, 6); ctx.restore();
+  rect(ctx, '#3f6b4a', x - 12, y - 30, 5, 3); rect(ctx, '#356040', x - 10, y - 27, 2, 8);
+}
+function drawPillar(ctx, p) {
+  const { x, y } = p;
+  shadow(ctx, x, y + 1, 11, 4);
+  rect(ctx, '#1a1d29', x - 9, y - 4, 18, 6); rect(ctx, '#2e3446', x - 7, y - 34, 14, 31); rect(ctx, '#3d4459', x - 6, y - 33, 3, 29); rect(ctx, '#232838', x + 3, y - 33, 3, 29);
+  rect(ctx, '#4a5268', x - 10, y - 39, 20, 6); rect(ctx, '#5a637b', x - 9, y - 38, 18, 2);
+}
+// Факел на стене: тёмный, пока герой не прошёл мимо; потом горит и освещает путь за спиной.
+function drawTorch(ctx, torch, time) {
+  const { x, y } = torch;
+  rect(ctx, '#1a1d29', x - 2, y - 2, 4, 12); rect(ctx, '#5a4634', x - 3, y - 6, 6, 6); rect(ctx, '#3b2d22', x - 4, y - 7, 8, 2);
+  if (torch.lit <= 0) return;
+  const f = Math.sin(time * 12 + x) * 1.5, g = Math.cos(time * 8 + x) * 1.2, k = torch.lit;
+  rect(ctx, '#ff7a3a', x - 4, y - 15 + g, 8, 9 * k + 1); rect(ctx, '#ffb84a', x - 2, y - 19 + f, 5, 12 * k); rect(ctx, '#fff3c4', x - 1, y - 14 + g, 2, 6 * k);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  const glow = ctx.createRadialGradient(x, y - 8, 2, x, y - 8, 42);
+  glow.addColorStop(0, `rgba(255,170,90,${0.28 * k})`); glow.addColorStop(1, 'rgba(255,170,90,0)');
+  ctx.fillStyle = glow; ctx.fillRect(x - 42, y - 50, 84, 84); ctx.restore();
+}
+// Постамент ключа: каменный круг с рунами. Пока ключ на месте, на него падает луч света.
+function drawPedestal(ctx) {
+  const { x, y } = TRAIL.key;
+  rect(ctx, '#232838', x - 18, y - 2, 36, 12); rect(ctx, '#3a4156', x - 15, y - 5, 30, 12); rect(ctx, '#4a5268', x - 13, y - 6, 26, 3);
+  rect(ctx, '#6ff2ff', x - 11, y + 3, 3, 2); rect(ctx, '#6ff2ff', x + 8, y + 3, 3, 2); rect(ctx, '#6ff2ff', x - 1, y + 5, 3, 2);
+}
+// Возвышение под сундуком и две жаровни: загораются, когда сундук открыт.
+function drawDais(ctx, pack, time) {
+  const { x, y } = TRAIL.chest;
+  rect(ctx, '#232838', x - 40, y - 12, 76, 30); rect(ctx, '#343b4f', x - 36, y - 14, 68, 28); rect(ctx, '#434b63', x - 30, y - 16, 56, 24); rect(ctx, '#535c78', x - 30, y - 16, 56, 2);
+  for (const dy of [-46, 40]) {
+    const bx = x - 34, by = y + dy;
+    shadow(ctx, bx, by + 1, 8, 3);
+    rect(ctx, '#1a1d29', bx - 2, by - 12, 4, 12); rect(ctx, '#4a5268', bx - 8, by - 18, 16, 6); rect(ctx, '#2e3446', bx - 6, by - 14, 12, 3);
+    if (!pack.chest.open) { rect(ctx, '#7a3a2a', bx - 4, by - 19, 8, 2); continue; }
+    const f = Math.sin(time * 11 + dy) * 1.5;
+    rect(ctx, '#ff7a3a', bx - 5, by - 28 + f, 10, 10); rect(ctx, '#ffd36e', bx - 3, by - 33 - f, 6, 13); rect(ctx, '#fff6cf', bx - 1, by - 27, 2, 6);
+  }
+}
+// Всё, что стоит на земле в уроке 06: сортируется по y вместе с героем и деревьями.
+function trailDrawables(ctx, game, time, ambientTime) {
+  const pack = game.pack;
+  return [
+    { y: TENT.hut.y, draw: () => drawTent(ctx, ambientTime) },
+    { y: TENT.bench.y, draw: () => drawBench(ctx, pack, ambientTime) },
+    { y: TENT.fire.y, draw: () => drawCampfire(ctx, ambientTime) },
+    { y: TRAIL.stump.y, draw: () => drawStump(ctx, ambientTime) },
+    { y: 318, draw: () => drawGatePost(ctx, 318, ambientTime) }, { y: 384, draw: () => drawGatePost(ctx, 384, ambientTime) },
+    ...TRAIL.pillars.map(p => ({ y: p.y, draw: () => drawPillar(ctx, p) })),
+    ...TRAIL.plates.map(plate => ({ y: -850, draw: () => drawPlate(ctx, pack, plate) })),
+    ...TRAIL.plates.map(plate => ({ y: plate.y - 14, draw: () => drawPlateItem(ctx, pack, plate, ambientTime) })),
+    { y: pack.grate.y + (pack.drill.passed ? -40 : 14), draw: () => drawGrate(ctx, pack.grate) },
+    { y: -840, draw: () => drawRune(ctx, pack, ambientTime) },
+    ...pack.torches.map(torch => ({ y: -900, draw: () => drawTorch(ctx, torch, ambientTime) })),
+    { y: -800, draw: () => drawPedestal(ctx) },
+    { y: -800, draw: () => drawDais(ctx, pack, ambientTime) },
+    ...Object.values(pack.rocks).map(r => ({ y: r.y + (r.broken ? -40 : 8), draw: () => drawRock(ctx, r, ambientTime) })),
+    { y: pack.lianas.y + (pack.lianas.cut ? -40 : 14), draw: () => drawLianas(ctx, pack.lianas, ambientTime) },
+    { y: pack.door.y + (pack.door.open ? -40 : 14), draw: () => drawDoor(ctx, pack.door, ambientTime) },
+    { y: pack.chest.y, draw: () => drawChest(ctx, pack.chest, ambientTime) },
+    { y: TRAIL.tablet.y, draw: () => drawTablet(ctx) },
+    ...pack.bombs.map(b => ({ y: -700, draw: () => drawBombRing(ctx, b, ambientTime) })),
+    ...pack.pickups.map(q => ({ y: q.y, draw: () => drawPickup(ctx, q, pack, ambientTime) })),
+    ...pack.monsters.filter(m => !m.dead).map(m => ({ y: m.y, draw: () => { squashed(ctx, m, () => slime(ctx, m, time)); monsterHealthBar(ctx, m); } })),
+    ...pack.bombs.map(b => ({ y: (b.landed ? b.y : Math.max(b.from.y, b.to.y)) + 2, draw: () => drawBomb(ctx, b, ambientTime) })),
+  ];
+}
+// Мгла: за целыми лианами, за завалом и за дверью тайника ничего не видно. Убрал преграду — мгла рассеивается.
+function drawShrouds(ctx, game, time) {
+  const pack = game.pack;
+  const veil = (fromX, alpha, tint = '4,6,11') => {
+    const x = fromX - viewX;
+    if (alpha <= 0.01 || x > WIDTH) return;
+    ctx.save();
+    const edge = ctx.createLinearGradient(x - 34, 0, x + 30, 0);
+    edge.addColorStop(0, `rgba(${tint},0)`); edge.addColorStop(1, `rgba(${tint},${alpha})`);
+    ctx.fillStyle = edge; ctx.fillRect(x - 34, 0, 64, HEIGHT);
+    ctx.fillStyle = `rgba(${tint},${alpha})`; ctx.fillRect(x + 30, 0, Math.max(0, WIDTH - x - 30), HEIGHT);
+    for (let i = 0; i < 7; i++) {
+      const cy = (i * 97 + time * 12) % HEIGHT, r = 28 + (i % 3) * 12, cx = x + Math.sin(time * 0.6 + i * 1.7) * 14;
+      const puff = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+      puff.addColorStop(0, `rgba(38,46,66,${0.45 * alpha})`); puff.addColorStop(1, 'rgba(38,46,66,0)');
+      ctx.fillStyle = puff; ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    }
+    ctx.restore();
+  };
+  veil(pack.lianas.x + 12, (1 - pack.reveal.entry) * 0.94);
+  veil(pack.rocks.pile.x + 16, 1 - pack.reveal.depths);
+  veil(pack.door.x + 16, 1 - pack.reveal.vault);
+}
+// Название места появляется, когда герой впервые шагнул за лианы.
+function drawBanner(ctx, pack) {
+  const b = pack.banner; if (!b) return;
+  const alpha = Math.max(0, Math.min(1, b.t / 0.5) * Math.min(1, (3.4 - b.t) / 0.8));
+  ctx.save(); ctx.globalAlpha = alpha;
+  ctx.fillStyle = 'rgba(6,9,14,0.6)'; ctx.fillRect(0, 92, WIDTH, 82);
+  rect(ctx, '#ffe7a3', WIDTH / 2 - 150, 104, 300, 1); rect(ctx, '#ffe7a3', WIDTH / 2 - 150, 162, 300, 1);
+  ctx.textAlign = 'center'; ctx.font = 'bold 30px monospace';
+  ctx.fillStyle = '#0a0d14'; ctx.fillText(b.text, WIDTH / 2 + 2, 140); ctx.fillStyle = '#ffe7a3'; ctx.fillText(b.text, WIDTH / 2, 138);
+  ctx.font = 'bold 12px monospace'; ctx.fillStyle = '#cfd8e6'; ctx.fillText('впереди темно · что за завалом — неизвестно', WIDTH / 2, 156);
+  ctx.restore();
+}
+// Поверх темноты: взрывы, отсчёт фитиля и подписи. Отделения объектов игры подписаны так же, как в коде.
+function drawTrailOverlay(ctx, game, time, ambientTime) {
+  const pack = game.pack, p = game.player, near = (a, d) => Math.hypot(p.x - a.x, p.y - a.y) < d;
+  // Луч света над ключом и то, что манит из мглы: холодный отсвет за завалом, золотой — из щелей двери тайника.
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  const keyHome = pack.pickups.some(q => q.name === 'key' && q.x === TRAIL.key.x && q.y === TRAIL.key.y);
+  if (keyHome) {
+    const hidden = shrouded(pack, TRAIL.key.x), k = hidden ? 0.1 + Math.sin(ambientTime * 1.6) * 0.04 : 0.2 + Math.sin(ambientTime * 2) * 0.04;
+    const shaft = ctx.createLinearGradient(0, TRAIL.key.y - 130, 0, TRAIL.key.y + 8);
+    shaft.addColorStop(0, 'rgba(200,235,255,0)'); shaft.addColorStop(1, `rgba(200,235,255,${k})`);
+    ctx.fillStyle = shaft; ctx.beginPath(); ctx.moveTo(TRAIL.key.x - 9, TRAIL.key.y - 130); ctx.lineTo(TRAIL.key.x + 9, TRAIL.key.y - 130); ctx.lineTo(TRAIL.key.x + 22, TRAIL.key.y + 8); ctx.lineTo(TRAIL.key.x - 22, TRAIL.key.y + 8); ctx.fill();
+  }
+  if (!pack.door.open && !shrouded(pack, pack.door.x - 30)) {
+    const d = pack.door, pulse = 0.2 + Math.sin(ambientTime * 2.2) * 0.07;
+    const leak = ctx.createRadialGradient(d.x + 18, d.y - 8, 2, d.x + 18, d.y - 8, 64);
+    leak.addColorStop(0, `rgba(255,214,120,${pulse})`); leak.addColorStop(1, 'rgba(255,214,120,0)');
+    ctx.fillStyle = leak; ctx.fillRect(d.x - 46, d.y - 72, 128, 128);
+    rect(ctx, `rgba(255,226,138,${0.5 + pulse})`, d.x - 15, d.y - 28, 1, 42); rect(ctx, `rgba(255,226,138,${0.5 + pulse})`, d.x + 14, d.y - 28, 1, 42);
+    for (let i = 0; i < 6; i++) { const t = (ambientTime * 0.35 + i * 0.17) % 1; ctx.globalAlpha = (1 - t) * 0.8; rect(ctx, '#ffe28a', d.x + 22 + i * 9 + Math.sin(ambientTime * 2 + i) * 3, d.y + 6 - t * 60, 2, 2); }
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+  for (const blast of pack.blasts) {
+    const k = 1 - blast.life / blast.max, [main, light] = colorOf(blast.color), r = blast.r * (0.35 + 0.65 * Math.min(1, k * 1.8));
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const g = ctx.createRadialGradient(blast.x, blast.y - 6, 0, blast.x, blast.y - 6, r);
+    g.addColorStop(0, `rgba(255,255,255,${(1 - k) * 0.9})`); g.addColorStop(0.35, `rgba(${rgb(light)},${(1 - k) * 0.75})`); g.addColorStop(0.8, `rgba(${rgb(main)},${(1 - k) * 0.5})`); g.addColorStop(1, `rgba(${rgb(main)},0)`);
+    ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(blast.x, blast.y - 6, r, r * 0.86, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = `rgba(${rgb(light)},${1 - k})`; ctx.lineWidth = 5 - k * 4;
+    ctx.beginPath(); ctx.ellipse(blast.x, blast.y - 4, blast.r * Math.min(1, k * 1.6), blast.r * 0.82 * Math.min(1, k * 1.6), 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+  for (const b of pack.bombs) {
+    if (!b.landed) continue;
+    const left = Math.max(0, b.fuse);
+    label(ctx, left > 0.95 ? String(Math.ceil(left)) : left.toFixed(1).replace('.', ','), b.x, b.y - 30, left < 1 ? '#ff9c8a' : '#fff3c4', 'bold 15px monospace');
+  }
+  const bench = TENT.bench;
+  label(ctx, pack.bomb ? `${pack.bomb.name} · power ${pack.bomb.power} · fuse ${String(pack.bomb.fuse).replace('.', ',')}` : 'Верстак пуст: напиши объект bomb', bench.x, bench.y - 62, pack.bomb ? colorOf(pack.bomb.color)[1] : '#f3dcae');
+  if (pack.atBench && pack.bomb && !pack.bombs.length) label(ctx, 'Пробел — пробный бросок', bench.x, bench.y - 76, '#ffe7a3');
+  for (const r of Object.values(pack.rocks)) if (!r.broken && !shrouded(pack, r.x - 30) && (r.key !== 'cliff' || near(r, 230))) label(ctx, `${r.name} · strength ${r.strength}`, r.x, r.key === 'test' ? r.y + 20 : r.y - (r.key === 'cliff' ? 38 : 34), '#dfe6e2');
+  if (near(TRAIL.stump, 130)) label(ctx, 'Пень Древня', TRAIL.stump.x, TRAIL.stump.y - 44, '#dff5c8');
+  if (!pack.lianas.cut) label(ctx, 'Лианы', pack.lianas.x, pack.lianas.y - 32, '#c8ffb0');
+  // Зал плит: номера на плитах — те же, что в квадратных скобках. В вопросе «что вернёт код?» номера стёрты.
+  for (const plate of TRAIL.plates) {
+    const shown = plateShows(pack, plate.index, 'numbers'), flash = pack.drill.flash?.plate === plate.index ? pack.drill.flash : null;
+    label(ctx, shown ? `[${plate.index}]` : '[?]', plate.x, plate.y + 27, flash ? (flash.ok ? '#8dffb0' : '#ff8a7a') : shown ? '#cfd8e6' : '#5d6880', 'bold 12px monospace');
+    // вопрос «какой номер»: предметы спрятаны, над плитой вместо предмета висит её номер
+    if (pack.own && !pack.drill.done && !flash && drillQuestion(pack).show === 'numbers') label(ctx, String(plate.index), plate.x, plate.y - 22 + Math.sin(ambientTime * 2.4 + plate.index) * 2, '#6ff2ff', 'bold 18px monospace');
+  }
+  const hall = (TRAIL.plates[0].x + TRAIL.plates[3].x) / 2;
+  // Сам вопрос стоит в карточке над полем: над плитами место для ответа плиты.
+  if (!pack.drill.done) {
+    if (!pack.drill.passed && near(pack.grate, 150)) label(ctx, 'Решётка · пройди зал плит', pack.grate.x - 6, pack.grate.y + 36, '#cfd8e6');
+  } else {
+    label(ctx, 'зал плит пройден', hall, TRAIL.plates[0].y - 62, '#8dffb0');
+    if (pack.own && near(TRAIL.rune, 150)) label(ctx, 'Руна повтора · встань сюда', TRAIL.rune.x, TRAIL.rune.y + 22, '#bfe6ff');
+  }
+  if (!pack.door.open && !shrouded(pack, pack.door.x - 30)) label(ctx, `${DOOR.name} · need "${DOOR.need}"`, pack.door.x, pack.door.y - 42, '#ffe7a3');
+  for (const q of pack.pickups) {
+    if (shrouded(pack, q.x)) continue;
+    const pos = pickupPosition(q, ambientTime), prompt = pack.near === q;
+    // Подсказка выбора слота стоит под находкой: над головой героя уже подпись роя и ответы функций.
+    label(ctx, prompt ? `${q.name} · нажми 1, 2 или 3` : q.name, q.x, prompt ? q.y + 24 : pos.y - 18, prompt ? '#ffe7a3' : '#cfe0e2', prompt ? 'bold 11px monospace' : 'bold 9px monospace');
+  }
+  if (pack.near?.id === 'bench' && !pack.bombs.length) label(ctx, 'bomb · нажми 1, 2 или 3', bench.x, bench.y - 90, '#ffe7a3', 'bold 11px monospace');
+}
+// Пояс — хотбар внизу по центру экрана: три слота, в углу клавиша 1, 2, 3, под слотом номер 0, 1, 2 — как индекс в коде.
+// Над слотами подпись пояса, выше — строка с последним вызовом. В лесу всё это стоит над чащей и не закрывает поляну.
+const BELT = { size: 44, gap: 10, top: 578 };
+const beltSlot = i => ({ x: Math.round(WIDTH / 2 - (BELT_SIZE * BELT.size + (BELT_SIZE - 1) * BELT.gap) / 2) + i * (BELT.size + BELT.gap), y: BELT.top });
+function drawBelt(ctx, game, time) {
+  const pack = game.pack, { size } = BELT, first = beltSlot(0), last = beltSlot(BELT_SIZE - 1);
+  const near = game.area === 'forest' ? pack.near : null;
+  // В зале плит номера под слотами стёрты: счёт с нуля ученик ведёт сам.
+  const quiz = drillActive(game);
+  const note = near ? `${near.name} → в какой слот? 1 · 2 · 3` : pack.note;
+  ctx.save();
+  const left = first.x - 12, width = last.x + size - first.x + 24;
+  ctx.fillStyle = 'rgba(10,18,22,0.86)'; ctx.fillRect(left, first.y - 18, width, HEIGHT - first.y + 18);
+  ctx.strokeStyle = 'rgba(170,200,205,0.3)'; ctx.lineWidth = 1; ctx.strokeRect(left + 0.5, first.y - 17.5, width - 1, HEIGHT - first.y + 17);
+  label(ctx, pack.own ? 'твой backpack' : 'пояс игры', WIDTH / 2, first.y - 6, pack.own ? '#ffe7a3' : '#9fb0b3', 'bold 11px monospace');
+  for (let i = 0; i < BELT_SIZE; i++) {
+    const item = pack.belt[i], slot = beltSlot(i), selected = pack.handSlot === i, x = slot.x, y = slot.y;
+    const pulse = near ? 0.55 + Math.sin(time * 6 + i * 1.2) * 0.45 : 0;
+    rect(ctx, near ? colorOf(near.color)[0] : selected ? '#ffe7a3' : '#3a4a4f', x - 2, y - 2, size + 4, size + 4);
+    rect(ctx, selected ? '#243840' : '#18252b', x, y, size, size);
+    if (near) { ctx.fillStyle = `rgba(${rgb(colorOf(near.color)[0])},${0.12 + pulse * 0.2})`; ctx.fillRect(x, y, size, size); }
+    if (item === undefined) label(ctx, 'пусто', x + size / 2, y + size / 2 + 3, '#6f8286', 'bold 9px monospace');
+    else itemIcon(ctx, knownItem(pack, item) ? item : '?', x + size / 2, y + size / 2 + 2, itemColor(item, pack.bomb, pack.dynamite), 1.55);
+    if (item === 'potion' && pack.potion > 0) { ctx.fillStyle = 'rgba(10,18,22,0.7)'; ctx.fillRect(x, y, size, Math.round(size * pack.potion / 12)); }
+    rect(ctx, '#0c1418', x + size - 14, y, 14, 14); rect(ctx, '#2f4148', x + size - 13, y + 1, 12, 12);
+    label(ctx, String(i + 1), x + size - 7, y + 11, '#e3eef0', 'bold 11px monospace');
+    label(ctx, quiz && pack.peek?.slot !== i ? '[?]' : `[${i}]`, x + size / 2, y + size + 13, quiz && pack.peek?.slot !== i ? '#5d6880' : selected ? '#ffe7a3' : '#b7c6c9', 'bold 13px monospace');
+    // Клавиша нажата, а take ещё нет: слот вспыхивает — «вот что лежит под этим номером».
+    if (pack.peek?.slot === i) { ctx.strokeStyle = `rgba(111,242,255,${1 - pack.peek.t / 1.8})`; ctx.lineWidth = 3; ctx.strokeRect(x - 3.5, y - 3.5, size + 7, size + 7); }
+  }
+  // Слота с номером 3 нет: рядом с поясом на миг появляется пустой пунктирный слот.
+  if (pack.peek && pack.peek.slot >= BELT_SIZE) {
+    const ghost = beltSlot(BELT_SIZE), alpha = 1 - pack.peek.t / 1.8;
+    ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = 'rgba(10,18,22,0.86)'; ctx.fillRect(ghost.x - 6, ghost.y - 6, size + 12, size + 26);
+    ctx.strokeStyle = '#6ff2ff'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]); ctx.strokeRect(ghost.x + 0.5, ghost.y + 0.5, size - 1, size - 1); ctx.setLineDash([]);
+    label(ctx, 'нет', ghost.x + size / 2, ghost.y + size / 2 + 4, '#8fa3a8', 'bold 11px monospace'); label(ctx, `[${pack.peek.slot}]`, ghost.x + size / 2, ghost.y + size + 13, '#6ff2ff', 'bold 13px monospace');
+    ctx.restore();
+  }
+  if (note) {
+    ctx.font = 'bold 12px monospace';
+    const half = Math.round(ctx.measureText(note).width / 2) + 10;
+    ctx.fillStyle = 'rgba(10,18,22,0.86)'; ctx.fillRect(WIDTH / 2 - half, first.y - 37, half * 2, 19);
+    label(ctx, note, WIDTH / 2, first.y - 23, near ? '#bfe6ff' : '#ffe7a3', 'bold 12px monospace');
+  }
+  for (const f of pack.flights) {
+    const slot = beltSlot(Math.max(0, f.slot)), t = Math.min(1, f.t), ease = t * t * (3 - 2 * t);
+    const tx = slot.x + size / 2, ty = slot.y + size / 2;
+    itemIcon(ctx, f.name, f.x + (tx - f.x) * ease, f.y + (ty - f.y) * ease - Math.sin(t * Math.PI) * 50, f.color, 1.1 + 0.3 * ease);
+  }
+  ctx.restore();
 }

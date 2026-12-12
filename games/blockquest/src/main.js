@@ -11,12 +11,17 @@ import * as studentForest from '../../../student/forest.js';
 import initialForestSource from '../../../student/forest.js?raw';
 import * as studentArtifact from '../../../student/artifact.js';
 import initialArtifactSource from '../../../student/artifact.js?raw';
+import * as studentBackpack from '../../../student/backpack.js';
+import initialBackpackSource from '../../../student/backpack.js?raw';
 import currentLessonText from '../../../teacher/lessons/current.md?raw';
 import { aiPrompt, aiActivity } from './ui/ai-activity.js';
-import { createGame, startGame, togglePause, updateGame, applyConfig, applyRule, setGuardian, removeGuardian, setMonsters, removeMonsters, setForge, removeForge, selectWeapon, smithCelebrate, startForging, setForgeStatus, forgePending, setForest, removeForest, enterForest, setArtifact, removeArtifact } from './engine/game.js';
+import { createGame, startGame, togglePause, updateGame, applyConfig, applyRule, setGuardian, removeGuardian, setMonsters, removeMonsters, setForge, removeForge, selectWeapon, smithCelebrate, startForging, setForgeStatus, forgePending, setForest, removeForest, enterForest, setArtifact, removeArtifact, setBackpack, removeBackpack, pressSlot, heldWeapon, drillQuestion } from './engine/game.js';
 import { validateArtifact, evaluateArtifact, ARTIFACT_CARDS, SWARM_MAX, SWARM_DEFAULTS, COLOR_NAMES, findSlotLine } from './engine/artifact.js';
 import { artifactMissions, evaluateArtifactMission, freshArtifactEvidence } from './ui/artifact-missions.js';
 import { lessonFiveDocument, artifactExperiments } from './ui/lesson-05.js';
+import { validateBackpack, evaluateBackpack, PACK_ORDERS, findPackLine, packExample, BACKPACK_FILE } from './engine/backpack.js';
+import { backpackMissions, evaluatePackMission, freshPackEvidence } from './ui/backpack-missions.js';
+import { lessonSixDocument } from './ui/lesson-06.js';
 import { report } from './engine/evidence.js';
 import { FOREST_DEFAULTS, FOREST_RECOMMENDED, LANTERN_ORDER, validateForest, evaluateForest, PHASE_LABEL, TREANT } from './engine/forest.js';
 import { forestMissions, evaluateForestMission, freshForestEvidence, forestState, FOREST_CARDS } from './ui/forest-missions.js';
@@ -47,15 +52,37 @@ function readCourse() {
   const saved = readSaved('blockquest.course.v1');
   return saved?.seenCurrent === current && LESSONS.includes(saved.lesson) ? { lesson: saved.lesson, seenCurrent: current } : { lesson: current, seenCurrent: current };
 }
+// Сброс прогресса урока преподавателем (npm run reset:progress или команда панели): dev-сервер отдаёт отметку
+// времени сброса по уроку. Игра один раз стирает сохранённое состояние этого урока и перезагружается:
+// зал плит, заказы лаборатории и подсказки начинаются заново. Работает только с dev-сервером.
+const RESET_KEYS = { 'lesson-01': ['blockquest.lesson1.v3', 'blockquest.lesson1.v2', 'blockquest.lesson1.v1'], 'lesson-02': ['blockquest.lesson2.v1'], 'lesson-03': ['blockquest.lesson3.v1'], 'lesson-04': ['blockquest.lesson4.v1'], 'lesson-05': ['blockquest.lesson5.v1'], 'lesson-06': ['blockquest.lesson6.v1'] };
+let resetting = false;
+// force — сброс пришёл, пока игра открыта: перезагружаемся, даже если в браузере ещё ничего не сохранено.
+async function applyResets(force = false) {
+  if (!import.meta.env?.DEV || resetting) return;
+  try {
+    const response = await fetch('/__academy/status', { cache: 'no-store' });
+    if (!response.ok) return;
+    const resets = (await response.json()).resets ?? {}, seen = readSaved('blockquest.resets.v1') ?? {};
+    const fresh = Object.keys(resets).filter(lesson => seen[lesson] !== resets[lesson]);
+    if (!fresh.length) return;
+    const keys = fresh.flatMap(lesson => RESET_KEYS[lesson] ?? []), had = keys.some(key => localStorage.getItem(key) !== null);
+    resetting = had || force; // до перезагрузки игра ничего не сохраняет: иначе состояние из памяти вернётся в браузер
+    for (const key of keys) localStorage.removeItem(key);
+    localStorage.setItem('blockquest.resets.v1', JSON.stringify({ ...seen, ...resets }));
+    if (resetting) location.reload();
+  } catch { /* нет dev-сервера или браузер закрыл хранилище: игра работает как раньше */ }
+}
 const learning = createLearningState(readSaved('blockquest.lesson1.v3') ?? migrateNumberLesson(readSaved('blockquest.lesson1.v2')), { easy: readSaved('blockquest.lesson1.v1')?.easy === true });
 const learning2 = createLearningState(readSaved('blockquest.lesson2.v1'));
 const learning3 = createLearningState(readSaved('blockquest.lesson3.v1'));
 const learning4 = createLearningState(readSaved('blockquest.lesson4.v1'));
 const learning5 = createLearningState(readSaved('blockquest.lesson5.v1'));
+const learning6 = createLearningState(readSaved('blockquest.lesson6.v1'));
 const course = readCourse();
 let lessonId = course.lesson;
-const lessonMissions = () => lessonId === 5 ? artifactMissions : lessonId === 4 ? forestMissions : lessonId === 3 ? forgeMissions : lessonId === 2 ? guardianMissions : missions;
-const lessonLearning = () => lessonId === 5 ? learning5 : lessonId === 4 ? learning4 : lessonId === 3 ? learning3 : lessonId === 2 ? learning2 : learning;
+const lessonMissions = () => lessonId === 6 ? backpackMissions : lessonId === 5 ? artifactMissions : lessonId === 4 ? forestMissions : lessonId === 3 ? forgeMissions : lessonId === 2 ? guardianMissions : missions;
+const lessonLearning = () => lessonId === 6 ? learning6 : lessonId === 5 ? learning5 : lessonId === 4 ? learning4 : lessonId === 3 ? learning3 : lessonId === 2 ? learning2 : learning;
 let level = lessonLearning().level;
 let evidence = freshEvidence();
 let guardianEvidence = freshGuardianEvidence();
@@ -80,6 +107,14 @@ let artifactCandidate = studentArtifact;
 let artifactSource = initialArtifactSource;
 let artifactResults = evaluateArtifact(studentArtifact, initialArtifactSource);
 let lastAmuletWarning = '';
+// Урок 06: файл рюкзака, карточки бомбы и пояса и что ученик успел в проходе после последнего сохранения.
+let packEvidence = freshPackEvidence();
+let packModule = studentBackpack;
+let packCandidate = studentBackpack;
+let packSource = initialBackpackSource;
+let packResults = evaluateBackpack(studentBackpack, initialBackpackSource);
+let lastPackWarning = '';
+const packToasts = new Set();
 let guardianModule = studentGuardian;
 // Последние загруженные файлы урока 02; в игру они попадают, только если типы значений верные.
 let guardianCandidate = studentGuardian;
@@ -94,6 +129,11 @@ const syntaxErrors = new Set();
 let ruleSource = initialRuleSource;
 let currentRule = studentRules.crystalRule;
 let introReplay = false;
+// Зал плит пройден один раз: после перезагрузки страницы решётка остаётся открытой.
+function restoreDrill(target) {
+  if (!learning6.received || !target.pack) return;
+  Object.assign(target.pack.drill, { done: true, passed: true, round: 5 }); target.pack.grate.open = 1;
+}
 function newGame(config, previous = null) {
   const next = createGame(config, currentRule); applyRule(next, currentRule);
   if (lessonId >= 2) { setGuardian(next, guardianModule); setMonsters(next, monstersModule); }
@@ -107,11 +147,12 @@ function newGame(config, previous = null) {
     setForest(next, forestModule);
     if (previous?.area === 'forest') enterForest(next, { quiet: true });
   }
-  if (lessonId === 5) {
-    // Рой уже забран из мастерской: после перезагрузки и новой попытки идти за ним снова не нужно.
+  if (lessonId >= 5) {
+    // Рой уже забран из мастерской: после перезагрузки и новой попытки идти за ним снова не нужно. В уроке 06 он с героем сразу.
     setArtifact(next, artifactModule);
-    next.swarmReceived = Boolean(next.swarm) && (previous?.workshop ? previous.swarmReceived : learning5.received);
+    next.swarmReceived = Boolean(next.swarm) && (lessonId >= 6 || (previous?.workshop ? previous.swarmReceived : learning5.received));
   }
+  if (lessonId >= 6) { setBackpack(next, packModule); restoreDrill(next); }
   return next;
 }
 let game = newGame(studentConfig);
@@ -119,6 +160,9 @@ let currentView = 'game';
 let previousStatus;
 let lastHud = '';
 let toastTimer;
+// Подсказка ждёт, пока окно игры получит фокус (ученик в редакторе), и держится TOAST_TIME после этого.
+let toastWaiting = false;
+const TOAST_TIME = 7000;
 let mutedHelp = false;
 const audio = createAudio();
 const lessonOneDoc = `<div class="lesson-document"><div class="eyebrow">УРОК 01 · 90 МИНУТ</div><h2>Hack the Game</h2><p class="lead">Поиграй → найди правило → измени → проверь → объясни. Сегодня ты создаёшь свои правила настоящей игры.</p><h3>Начни с одной строки</h3><p>Открой <code>student/config.js</code> в VS Code. Число справа от знака <code>=</code> — значение настройки. Служебные слова уже подготовлены.</p><pre><code><span class="code-purple">export const</span> playerSpeed = <span class="code-number">3</span>;</code></pre><p>Меняй по одному числу. Перед сохранением предскажи результат, после — вернись в браузер, нажми «Продолжить» и проверь. Скорость, награда и цель меняются в текущей попытке; изменение здоровья сразу даёт новый полный запас. Очки за уже собранные кристаллы сохраняются.</p><h3>Первое условие: добавь способность</h3><p>После опытов с числами открой <code>student/rules.js</code>. Готовая оболочка получает <code>crystals</code> — количество собранных кристаллов. Своё правило пиши внутри её скобок. <code>if</code> означает «если», <code>&gt;=</code> — «больше или равно».</p><p>Например, так можно вернуть готовую команду лечения:</p><pre><code>if (crystals &gt;= 7) {
@@ -139,7 +183,7 @@ app.innerHTML = `
         <section class="game-card" aria-label="BlockQuest: Кристальный остров">
           <div class="game-titlebar"><div class="game-title">${icon('crystal')}<strong>Кристальный остров</strong><span class="edition">BLOCKQUEST</span></div><div class="game-actions"><span id="game-state" class="state-tag">Готов к приключению</span><button class="icon-button" id="sound-btn" aria-label="Включить звук" aria-pressed="false">${icon('mute')}</button><button class="icon-button" id="pause-btn" aria-label="Пауза" disabled>${icon('pause')}</button><button class="icon-button" id="fullscreen-btn" aria-label="Развернуть игру">${icon('compass')}</button><button class="icon-button" id="restart-btn" aria-label="Начать экспедицию заново">${icon('reset')}</button></div></div>
           <div class="hud" aria-label="Показатели игры"><div class="health-stat"><span class="stat-label">${icon('heart')}ЗДОРОВЬЕ</span><div class="health-line"><div class="health-track"><span id="health-fill"></span></div><strong id="health-value">100<span>/100</span></strong></div></div><div class="hud-divider"></div><div class="crystal-stat"><span class="stat-label">${icon('crystal')}КРИСТАЛЛЫ</span><strong id="crystal-value">0 <span>/ 15</span></strong></div><div class="hud-divider"></div><div><span class="stat-label">${icon('flag')}ОЧКИ</span><strong id="score-value">0</strong></div><div class="hud-clock" id="timer">00:00</div></div>
-          <div class="canvas-wrap"><canvas id="game" tabindex="0" role="img" aria-label="Кристальный остров. Движение WASD или стрелками, пробел — импульс, Shift — рывок. Пауза — Escape."></canvas><div class="map-label"><span class="map-coordinate">ОСТРОВ 01 / 30 × 20</span><span class="map-name">CRYSTAL ISLAND</span></div><div id="reward-status" class="reward-status" role="status" hidden></div><div id="guardian-status" class="guardian-status" role="status" hidden></div><div id="weapon-status" class="weapon-status" role="status" hidden></div><div id="forest-status" class="forest-status" role="status" hidden></div><div id="amulet-status" class="amulet-status" role="status" hidden></div><div class="compass-rose" aria-hidden="true">N<span>↑</span></div><div class="game-overlay" id="game-overlay"></div><div class="objective" id="objective">${icon('crystal')}Собери кристаллы и вернись к порталу</div><div class="ability-status"><span id="pulse-status">Пробел · импульс</span><span id="dash-status">Shift · рывок</span></div></div>
+          <div class="canvas-wrap"><canvas id="game" tabindex="0" role="img" aria-label="Кристальный остров. Движение WASD или стрелками, пробел — импульс, Shift — рывок. Пауза — Escape."></canvas><div class="map-label"><span class="map-coordinate">ОСТРОВ 01 / 30 × 20</span><span class="map-name">CRYSTAL ISLAND</span></div><div id="reward-status" class="reward-status" role="status" hidden></div><div id="guardian-status" class="guardian-status" role="status" hidden></div><div id="weapon-status" class="weapon-status" role="status" hidden></div><div id="forest-status" class="forest-status" role="status" hidden></div><div id="amulet-status" class="amulet-status" role="status" hidden></div><div id="pack-alert" class="pack-alert" role="alert" hidden></div><div id="pack-drill" class="pack-drill" role="status" hidden><span id="pack-drill-head" class="pack-drill-head"></span><code id="pack-drill-code" class="pack-drill-code"></code><span id="pack-drill-hint" class="pack-drill-hint"></span></div><div class="compass-rose" aria-hidden="true">N<span>↑</span></div><div class="game-overlay" id="game-overlay"></div><div class="objective" id="objective">${icon('crystal')}Собери кристаллы и вернись к порталу</div><div class="ability-status"><span id="pulse-status">Пробел · импульс</span><span id="dash-status">Shift · рывок</span></div></div>
           <div class="controls"><span><kbd>W</kbd><span class="key-stack"><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span class="control-text">движение <small>или стрелки</small></span></span><span><kbd class="wide">Пробел</kbd> импульс</span><span><kbd>Shift</kbd> рывок</span><span class="weapon-control" id="weapon-control" hidden><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> оружие</span><span class="pause-control"><kbd>Esc</kbd> пауза</span></div>
         </section>
         <div id="developer-invite" class="developer-invite" hidden><div><strong>Готов изменить правила этого мира?</strong><p>Ты уже исследователь. Попробуй стать разработчиком.</p></div><button id="become-developer" class="primary-button">Стать разработчиком ${icon('arrow')}</button></div><div class="feedback-strip"><span class="feedback-icon">${icon('bolt')}</span><p><strong>Это твой мир. Меняй его.</strong><span>Сохрани свой файл в <code>student/</code> — игра сразу применит правку.</span></p><span class="live-pill"><i></i>LIVE</span></div>
@@ -168,11 +212,19 @@ const pendingActions = new Set();
 function clearInput() { keys.clear(); pendingActions.clear(); }
 const $ = (selector) => document.querySelector(selector);
 
+// Подсказка после сохранения приходит, когда ученик смотрит в редактор, а не в игру. Поэтому она ждёт,
+// пока окно игры снова получит фокус, и только потом начинает гаснуть.
 function toast(message) {
   $('#toast').textContent = message; $('#toast').hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('#toast').hidden = true; }, 4500);
+  clearTimeout(toastTimer);
+  if (document.hasFocus()) { toastWaiting = false; toastTimer = setTimeout(() => { $('#toast').hidden = true; }, TOAST_TIME); } else toastWaiting = true;
 }
+window.addEventListener('focus', () => {
+  if (!toastWaiting) return;
+  toastWaiting = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('#toast').hidden = true; }, TOAST_TIME + 2000);
+});
 function saveProgress() {
+  if (resetting) return;
   lessonLearning().level = level;
   try {
     localStorage.setItem('blockquest.lesson1.v3', JSON.stringify(learning));
@@ -180,6 +232,7 @@ function saveProgress() {
     localStorage.setItem('blockquest.lesson3.v1', JSON.stringify(learning3));
     localStorage.setItem('blockquest.lesson4.v1', JSON.stringify(learning4));
     localStorage.setItem('blockquest.lesson5.v1', JSON.stringify(learning5));
+    localStorage.setItem('blockquest.lesson6.v1', JSON.stringify(learning6));
     localStorage.setItem('blockquest.course.v1', JSON.stringify(course));
   }
   catch { toast('Браузер не разрешил сохранение. Прогресс доступен до закрытия страницы.'); }
@@ -198,12 +251,12 @@ function updatePhase() {
   renderLessonChrome();
 }
 function renderLessonChrome() {
-  const stamps = { 1: ['ТВОЯ ПЕРВАЯ МИССИЯ', 'Hack the Game'], 2: ['МИССИЯ 02', 'Хранитель кристаллов'], 3: ['МИССИЯ 03', 'Кузница'], 4: ['МИССИЯ 04', 'Лес'], 5: ['МИССИЯ 05', 'Мастерская'] };
+  const stamps = { 1: ['ТВОЯ ПЕРВАЯ МИССИЯ', 'Hack the Game'], 2: ['МИССИЯ 02', 'Хранитель кристаллов'], 3: ['МИССИЯ 03', 'Кузница'], 4: ['МИССИЯ 04', 'Лес'], 5: ['МИССИЯ 05', 'Мастерская'], 6: ['МИССИЯ 06', 'Рюкзак'] };
   $('#lesson-pill').textContent = `0${lessonId}`;
   $('#stamp-label').textContent = stamps[lessonId][0];
   $('#stamp-title').textContent = stamps[lessonId][1];
   document.querySelectorAll('[data-lesson]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.lesson) === lessonId)));
-  if (renderedDoc !== lessonId) { renderedDoc = lessonId; $('#lesson-view').innerHTML = lessonId === 5 ? lessonFiveDocument(artifactMissions, icon) : lessonId === 4 ? lessonFourDocument(forestMissions, icon) : lessonId === 3 ? lessonThreeDocument(forgeMissions, icon) : lessonId === 2 ? lessonTwoDocument(guardianMissions, icon) : lessonOneDoc; }
+  if (renderedDoc !== lessonId) { renderedDoc = lessonId; $('#lesson-view').innerHTML = lessonId === 6 ? lessonSixDocument(backpackMissions, icon) : lessonId === 5 ? lessonFiveDocument(artifactMissions, icon) : lessonId === 4 ? lessonFourDocument(forestMissions, icon) : lessonId === 3 ? lessonThreeDocument(forgeMissions, icon) : lessonId === 2 ? lessonTwoDocument(guardianMissions, icon) : lessonOneDoc; }
 }
 function switchLesson(next) {
   if (next === lessonId || !LESSONS.includes(next)) return;
@@ -211,14 +264,17 @@ function switchLesson(next) {
   lessonId = next; course.lesson = next; level = lessonLearning().level;
   if (lessonId >= 2) { setGuardian(game, guardianModule); setMonsters(game, monstersModule); } else { removeGuardian(game); removeMonsters(game); }
   if (lessonId >= 3) { setForge(game, forgeModule); game.weaponsReceived = lessonId >= 4 || learning3.received; forgeEvidence = freshForgeEvidence(); } else removeForge(game);
+  // Рюкзак урока 06 убираем до леса: без него Древень возвращается на поляну.
+  if (lessonId < 6) removeBackpack(game);
   if (lessonId >= 4) { setForest(game, forestModule); forestEvidence = freshForestEvidence(); } else removeForest(game);
-  if (lessonId === 5) { setArtifact(game, artifactModule); game.swarmReceived = Boolean(game.swarm) && learning5.received; artifactEvidence = freshArtifactEvidence(); } else removeArtifact(game);
+  if (lessonId >= 5) { setArtifact(game, artifactModule); game.swarmReceived = Boolean(game.swarm) && (lessonId >= 6 || learning5.received); artifactEvidence = freshArtifactEvidence(); } else removeArtifact(game);
+  if (lessonId >= 6) { setBackpack(game, packModule); restoreDrill(game); packEvidence = freshPackEvidence(); packToasts.clear(); }
   guardianEvidence = freshGuardianEvidence();
   checkLessonTypes();
   refreshOrders({ animate: false });
   saveProgress(); missionSignature = ''; renderLessonChrome(); trackLearning(); updateUI();
   $('.lesson-panel').scrollTop = 0;
-  toast(lessonId === 5 ? 'На поляне леса открылась мастерская, а Древень оброс корой: оружие её не берёт. Рой светлячков из student/artifact.js — твой ответ.' : lessonId === 4 ? 'Ворота на восточном берегу открыты. За ними лес, фонари и Древень.' : lessonId === 3 ? 'На северном берегу открылась тропа к кузнице. Клавиши 1, 2, 3 — оружие.' : lessonId === 2 ? 'На острове появился Хранитель! Он ждёт в центре острова.' : 'Урок 01: числа и первое условие.');
+  toast(lessonId === 6 ? 'Древень повержен: за его пнём проход к тайнику. На поляне леса стоит палатка исследователя, на экране — пояс из трёх слотов.' : lessonId === 5 ? 'На поляне леса открылась мастерская, а Древень оброс корой: оружие её не берёт. Рой светлячков из student/artifact.js — твой ответ.' : lessonId === 4 ? 'Ворота на восточном берегу открыты. За ними лес, фонари и Древень.' : lessonId === 3 ? 'На северном берегу открылась тропа к кузнице. Клавиши 1, 2, 3 — оружие.' : lessonId === 2 ? 'На острове появился Хранитель! Он ждёт в центре острова.' : 'Урок 01: числа и первое условие.');
 }
 function openLab() {
   introReplay = false;
@@ -237,7 +293,7 @@ function renderMission() {
   $('#mission-content').setAttribute('aria-labelledby', `tab-${level}`);
   const count = lessonLearning().hints[level];
   const isRules = m.file === 'rules.js';
-  $('.panel-intro').innerHTML = m.file === 'artifact.js' ? 'Шаги урока — в панели <strong>BlockQuest</strong> в VS Code. Файл: <strong>student/artifact.js</strong>, объект и функции пиши ниже строки «АМУЛЕТ».' : m.file === 'forest.js' ? 'Шаги урока — в панели <strong>BlockQuest</strong> в VS Code. Файл: <strong>student/forest.js</strong>, функции пиши ниже строки «ФАЗЫ ДРЕВНЯ».' : m.file === 'forge.js' ? 'Открой <strong>student/forge.js</strong> в VS Code. Свои функции пиши ниже строки «ЗАКАЗЫ КУЗНЕЦА».' : m.file === 'guardian.js' ? 'Открой <strong>student/guardian.js</strong> в VS Code. Слева от = имя, справа значение.' : isRules ? 'Открой <strong>student/rules.js</strong> в VS Code. Своё условие пиши внутри готовой оболочки.' : 'Открой <strong>student/config.js</strong> в VS Code. Начни с одного числа.';
+  $('.panel-intro').innerHTML = m.file === 'backpack.js' ? 'Шаги урока — в панели <strong>BlockQuest</strong> в VS Code. Файл: <strong>student/backpack.js</strong>, объект пиши ниже строки «БОМБА», массив и функции — ниже строки «РЮКЗАК».' : m.file === 'artifact.js' ? 'Шаги урока — в панели <strong>BlockQuest</strong> в VS Code. Файл: <strong>student/artifact.js</strong>, объект и функции пиши ниже строки «АМУЛЕТ».' : m.file === 'forest.js' ? 'Шаги урока — в панели <strong>BlockQuest</strong> в VS Code. Файл: <strong>student/forest.js</strong>, функции пиши ниже строки «ФАЗЫ ДРЕВНЯ».' : m.file === 'forge.js' ? 'Открой <strong>student/forge.js</strong> в VS Code. Свои функции пиши ниже строки «ЗАКАЗЫ КУЗНЕЦА».' : m.file === 'guardian.js' ? 'Открой <strong>student/guardian.js</strong> в VS Code. Слева от = имя, справа значение.' : isRules ? 'Открой <strong>student/rules.js</strong> в VS Code. Своё условие пиши внутри готовой оболочки.' : 'Открой <strong>student/config.js</strong> в VS Code. Начни с одного числа.';
   const next = Object.keys(missions)[Object.keys(missions).indexOf(level) + 1];
   $('#mission-content').innerHTML = `
     <div class="mission-meta"><span class="mission-number">${m.label.toUpperCase()}</span><span>${m.tag}</span></div>
@@ -252,6 +308,7 @@ function renderMission() {
     ${lessonId === 3 ? forgeCards() : ''}
     ${lessonId === 4 ? forestCards() : ''}
     ${lessonId === 5 ? artifactCards() : ''}
+    ${lessonId === 6 ? backpackCards() : ''}
     ${saved.done ? '<p class="mission-history">Этот маршрут уже пройден. Можно продолжать эксперименты.</p>' : ''}
     ${state.tested || saved.done ? `<div class="reflection"><p>${m.check}</p><label class="mission-complete"><input type="checkbox" id="mission-complete" ${saved.understood ? 'checked' : ''}/><span class="checkbox-art">${icon('check')}</span><span>Проверил и могу объяснить</span></label><small>Это твоя самооценка. Объясни результат преподавателю.</small></div>` : ''}
     ${next && saved.done ? `<button id="next-mission" data-next="${next}" class="primary-button">Следующий маршрут ${icon('arrow')}</button>` : ''}
@@ -342,6 +399,42 @@ function swarmFight() {
   const parts = [e.workshop ? 'мастерская открыта' : 'в мастерской ещё не был', `светлячков позвано: ${e.joined}`, `укусов: ${e.stings}`, e.burned ? 'кора горела' : t?.bark ? 'кора цела' : ''].filter(Boolean);
   return `<p class="guardian-fight" role="status">${esc(parts.join(' · '))}</p>`;
 }
+// Урок 06: объект бомбы, пояс и таблицы «вызов / ждём / получили» для функций рюкзака.
+function packTable(result, head = 'Вызов') {
+  return result.rows.length ? `<table class="trial-table"><thead><tr><th>${head}</th><th>Ждём</th><th>Получили</th><th></th></tr></thead><tbody>${result.rows.map(row => `<tr class="${row.ok ? 'ok' : 'fail'}"><td>${esc(row.call)}</td><td>${esc(row.expected)}</td><td>${esc(row.got)}</td><td>${row.ok ? '✔' : '✘'}</td></tr>`).join('')}</tbody></table>` : '';
+}
+function packValueCard(key, eyebrow, title, text, head) {
+  const r = packResults[key], passed = r.status === 'passed';
+  return `<section class="order-card ${passed ? 'passed' : ''}"><div class="eyebrow">${eyebrow}</div><h4>${title}</h4><p>${esc(text)}</p>${packTable(r, head)}<div class="mission-verification ${passed ? 'verified' : ''}" role="status">${icon(passed ? 'check' : 'bolt')}<span>${esc(r.message)}</span></div></section>`;
+}
+function packOrderCard(key) {
+  const order = PACK_ORDERS[key], result = packResults[key], passed = result.status === 'passed';
+  return `<section class="order-card ${passed ? 'passed' : ''}" data-order="${key}"><div class="eyebrow">РЮКЗАК · ФУНКЦИЯ</div><h4>${esc(order.title)}</h4><code class="order-signature">export function ${order.fn}(${order.params}) { ... }</code>${packTable(result)}<div class="mission-verification ${passed ? 'verified' : ''}" role="status">${icon(passed ? 'check' : 'bolt')}<span>${esc(result.message)}</span></div></section>`;
+}
+function packProgress() {
+  const e = packEvidence, pack = game.pack;
+  const parts = [e.tent ? 'палатка найдена' : 'в палатке ещё не был', `пробных бросков: ${e.tests}`, e.cracked ? 'пробный камень раскололся' : '', e.lianas ? 'лианы срезаны' : '', e.rocks ? 'завал взорван' : '', e.key ? 'ключ в рюкзаке' : '', e.vault ? 'тайник открыт' : ''].filter(Boolean);
+  const belt = pack ? ` · пояс: ${pack.belt.map(item => item === undefined ? 'пусто' : `"${item}"`).join(', ')}` : '';
+  return `<p class="guardian-fight" role="status">${esc(parts.join(' · ') + belt)}</p>`;
+}
+function backpackCards() {
+  if (level === 'easy') return packProgress() + packValueCard('bomb', 'БОМБА · ОБЪЕКТ', 'Своя коробка: name, color, power, fuse', 'Объект в фигурных скобках: два текста в кавычках и два числа. Отделение открывается через точку: bomb.power.', 'Отделение') + packOrderCard('canBreak');
+  if (level === 'normal') return packProgress() + packValueCard('belt', 'РЮКЗАК · МАССИВ', 'Пояс: слоты 0, 1 и 2', 'Массив в квадратных скобках: export const backpack = ["sword", "axe", "hammer"]; Предметы: "sword", "axe", "hammer", "bomb", "key", "potion".', 'Слот') + packOrderCard('take');
+  return packProgress() + packOrderCard('put') + packOrderCard('canOpen');
+}
+function renderPackSource() {
+  const preview = $('#config-preview'); preview.replaceChildren();
+  const pre = document.createElement('pre'); pre.className = 'rule-source';
+  pre.textContent = stripComments(packSource).split('\n').map(line => line.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  preview.append(pre);
+  const pack = game.pack; if (!pack) return;
+  const rows = [...(pack.bomb ? Object.entries(pack.bomb).map(([key, value]) => `bomb.${key} = ${typeof value === 'string' ? `"${value}"` : value}`) : []), ...(pack.own ? pack.belt.map((item, i) => `backpack[${i}] = ${item === undefined ? 'undefined' : `"${item}"`}`) : [])];
+  if (!rows.length) return;
+  const applied = document.createElement('div'); applied.className = 'applied-values';
+  const heading = document.createElement('strong'); heading.textContent = 'Игра получила';
+  applied.append(heading, ...rows.map(text => { const row = document.createElement('code'); row.textContent = text; return row; }));
+  preview.append(applied);
+}
 function artifactCards() {
   if (level === 'easy') return swarmCard() + artifactOrderCard('describe');
   if (level === 'normal') return swarmFight() + artifactOrderCard('join') + artifactOrderCard('sting');
@@ -355,6 +448,7 @@ function forestCards() {
 }
 // Итог экспедиции у портала подводит черту под уроком: что сделано на острове, кроме кристаллов.
 function expeditionSummary() {
+  if (lessonId === 6) return `Рюкзак: ${game.pack?.own ? 'твой массив' : 'пояс игры'} · завал: ${packEvidence.rocks ? 'взорван' : 'цел'} · ключ: ${packEvidence.key ? 'в рюкзаке' : 'не найден'} · тайник: ${packEvidence.vault ? 'открыт' : 'закрыт'}`;
   if (lessonId === 5) return `Рой: ${game.swarmReceived ? 'с тобой' : 'в банке на верстаке'} · светлячков позвано: ${artifactEvidence.joined} · укусов: ${artifactEvidence.stings} · Древень: ${forestEvidence.defeated ? 'побеждён' : 'не побеждён'}`;
   if (lessonId === 4) return `Лес: ${forestEvidence.entered ? 'пройден' : 'ещё не открыт'} · Древень: ${forestEvidence.defeated ? 'побеждён' : forestEvidence.treantHits ? `${forestEvidence.treantHits} ${hitsWord(forestEvidence.treantHits)}` : 'не тронут'} · фазы: ${forestResults.phase.status === 'passed' ? 'сходятся' : 'пока нет'}`;
   if (lessonId === 3) return `Заказов кузнеца: ${game.rack.ordersDone ?? 0} из ${game.rack.ordersTotal ?? 4} · ${game.gateKey ? 'паук побеждён, ключ от ворот у тебя' : 'паук у ворот ещё ждёт'}${guardianEvidence.secret ? ' · секрет хранителя найден' : ''}`;
@@ -417,12 +511,14 @@ function rageCard() {
 }
 function lessonWarnings() {
   if (configError) return ['syntax'];
+  if (lessonId === 6) return [...game.forestWarnings, ...game.artifactWarnings, ...(game.pack?.warnings ?? [])];
   if (lessonId === 5) return [...game.forestWarnings, ...game.artifactWarnings];
   if (lessonId === 4) return [...game.forestWarnings];
   if (lessonId === 3) return [...game.forgeWarnings];
   return lessonId === 2 ? [...game.guardianWarnings, ...game.monsterWarnings] : [...game.warnings, ...(game.ruleWarning ? [game.ruleWarning] : [])];
 }
 function evaluate(key) {
+  if (lessonId === 6) return evaluatePackMission(key, packResults, packEvidence, lessonWarnings());
   if (lessonId === 5) return evaluateArtifactMission(key, artifactResults, artifactEvidence, lessonWarnings());
   if (lessonId === 4) return evaluateForestMission(key, forestState(forestResults), forestEvidence, lessonWarnings());
   if (lessonId === 3) return evaluateForgeMission(key, forgeState(forgeSource, orderResults), forgeEvidence, lessonWarnings());
@@ -436,14 +532,15 @@ function trackLearning() {
     const state = evaluate(key);
     if (state.tested && progress[key].understood && !progress[key].done) {
       progress[key].done = true; saveProgress();
-      if (key === level) toast(key !== 'challenge' ? 'Маршрут пройден. Теперь можно попробовать следующий.' : lessonId === 5 ? 'Маршрут пройден. Объясни соседу, что лежит в отделениях роя и кто вызывает stingDamage.' : lessonId === 4 ? 'Маршрут пройден. Объясни соседу, что возвращает isDanger и почему у неё нет export.' : lessonId === 3 ? 'Маршрут пройден. Объясни соседу, что получает и что возвращает твоя функция.' : lessonId === 2 ? 'Маршрут пройден. Дай другу прочитать твой файл и предсказать бой.' : 'Маршрут пройден. Покажи свою способность и объясни правило.');
+      if (key === level) toast(key !== 'challenge' ? 'Маршрут пройден. Теперь можно попробовать следующий.' : lessonId === 6 ? 'Маршрут пройден. Объясни соседу, что лежит в backpack[1] и кто выбирает слот для put.' : lessonId === 5 ? 'Маршрут пройден. Объясни соседу, что лежит в отделениях роя и кто вызывает stingDamage.' : lessonId === 4 ? 'Маршрут пройден. Объясни соседу, что возвращает isDanger и почему у неё нет export.' : lessonId === 3 ? 'Маршрут пройден. Объясни соседу, что получает и что возвращает твоя функция.' : lessonId === 2 ? 'Маршрут пройден. Дай другу прочитать твой файл и предсказать бой.' : 'Маршрут пройден. Покажи свою способность и объясни правило.');
     }
   }
   const state = evaluate(level);
   const orderSignature = lessonId >= 3 ? Object.entries(orderResults).map(([key, result]) => [key, result?.status, result?.message, result?.rows?.map(row => row.got) ?? result]) : null;
   const artifactSignature = lessonId === 5 ? [artifactResults.object.status, artifactResults.object.message, ...['describe', 'join', 'cap', 'sting', 'burn', 'shake'].map(k => [artifactResults[k].status, artifactResults[k].message, artifactResults[k].rows.map(row => row.got)]), artifactResults.helper, game.artifactSettings, game.artifactWarnings, game.swarmWarning, game.swarmReceived, game.swarm?.item, game.swarm?.label, game.treant?.bark, game.treant?.burning > 0, artifactEvidence] : null;
   const forestSignature = lessonId >= 4 ? [forestResults.phase.status, forestResults.phase.message, forestResults.phase.rows.map(row => row.got), forestResults.says.status, forestResults.says.rows.map(row => row.got), forestResults.helper, forestResults.glow, game.forestSettings, game.forestWarnings, game.phaseWarning, game.area, game.treant?.phase, game.treant?.health, game.treant?.defeated, forestEvidence] : null;
-  const signature = JSON.stringify([lessonId,level,state,lessonLearning().hints,progress,lessonLearning().experimentOpen,extraOpen,game.ruleWarning,game.guardianWarnings,game.monsterWarnings,game.moodWarning,guardianEvidence,game.guardian?.health,game.guardian?.rage,orderSignature,forgeEvidence,game.weapon,game.weaponsReceived,game.forgeWarnings,game.dummyWarning,game.guardian?.maxHealth,game.rack,game.lightning,game.gateKey,forestSignature,artifactSignature]);
+  const packSignature = lessonId === 6 ? [Object.values(packResults).map(r => [r.status, r.message, r.rows.map(row => row.got)]), game.pack?.belt, game.pack?.bomb, game.pack?.warnings, game.packWarning, game.pack?.own, packEvidence] : null;
+  const signature = JSON.stringify([packSignature,lessonId,level,state,lessonLearning().hints,progress,lessonLearning().experimentOpen,extraOpen,game.ruleWarning,game.guardianWarnings,game.monsterWarnings,game.moodWarning,guardianEvidence,game.guardian?.health,game.guardian?.rage,orderSignature,forgeEvidence,game.weapon,game.weaponsReceived,game.forgeWarnings,game.dummyWarning,game.guardian?.maxHealth,game.rack,game.lightning,game.gateKey,forestSignature,artifactSignature]);
   if (signature !== missionSignature) { missionSignature = signature; renderMission(); }
 }
 function renderGuardianSource() {
@@ -503,7 +600,8 @@ function renderConfig() {
   const file = lessonMissions()[level].file;
   const isRules = file === 'rules.js';
   const keys = learning.experimentOpen ? Object.keys(game.config) : ['playerSpeed'];
-  if (file === 'artifact.js') renderArtifactSource();
+  if (file === 'backpack.js') renderPackSource();
+  else if (file === 'artifact.js') renderArtifactSource();
   else if (file === 'forest.js') renderForestSource();
   else if (file === 'forge.js') renderForgeSource();
   else if (file === 'guardian.js') renderGuardianSource();
@@ -516,7 +614,7 @@ function renderConfig() {
     $('#config-preview').innerHTML = keys.map(name => `<div class="active-code"><span class="line-number">${Object.keys(game.config).indexOf(name)+1}</span><code><span class="code-purple">export const</span> <span class="config-name">${name}</span> <span class="code-operator">=</span> <span class="code-number">${game.config[name]}</span><span class="code-operator">;</span></code></div>`).join('');
   }
   // Ошибка бонуса ярости видна в лаборатории, но не отменяет зачёт основных маршрутов.
-  const extraWarning = !configError && (lessonId === 2 ? game.moodWarning : lessonId === 3 ? game.dummyWarning : lessonId === 4 ? game.phaseWarning : lessonId === 5 ? [game.phaseWarning, game.swarmWarning].filter(Boolean).join(' ') : '');
+  const extraWarning = !configError && (lessonId === 2 ? game.moodWarning : lessonId === 3 ? game.dummyWarning : lessonId === 4 ? game.phaseWarning : lessonId === 5 ? [game.phaseWarning, game.swarmWarning].filter(Boolean).join(' ') : lessonId === 6 ? [game.swarmWarning, game.packWarning].filter(Boolean).join(' ') : '');
   const warnings = extraWarning ? [...lessonWarnings(), extraWarning] : lessonWarnings();
   $('#config-status').textContent = configError ? 'Ошибка — показана последняя применённая версия' : warnings.length ? 'Проверь файл' : 'Применено в игре';
   $('#config-status').parentElement.classList.toggle('has-warning', !!warnings.length);
@@ -524,13 +622,13 @@ function renderConfig() {
   if (warnings.length && !configError) {
     const warning = document.createElement('div'); warning.id = 'config-warning'; warning.className = 'config-warning'; warning.setAttribute('role', 'alert');
     warning.textContent = warnings.join(' ');
-    if (['guardian.js', 'forge.js', 'forest.js', 'artifact.js'].includes(file)) $('#config-preview').before(warning); else $('.config-footnote').after(warning);
+    if (['guardian.js', 'forge.js', 'forest.js', 'artifact.js', 'backpack.js'].includes(file)) $('#config-preview').before(warning); else $('.config-footnote').after(warning);
   }
-  $('#config-preview').title = file === 'artifact.js' ? `name: текст · color: ${COLOR_NAMES.join(', ')} · count: 0–${SWARM_MAX} · power: 0–20` : file === 'forest.js' ? Object.entries(FOREST_RECOMMENDED).map(([key, value]) => `${key}: рекомендуем ${value}`).join(' · ') : file === 'forge.js' ? Object.entries(FORGE_RECOMMENDED).map(([key, value]) => `${key}: рекомендуем ${value}`).join(' · ') : file === 'guardian.js' ? Object.entries(GUARDIAN_RECOMMENDED).map(([key, value]) => `${key}: рекомендуем ${value}`).join(' · ') : isRules ? 'Твоё применённое правило. Редактируй в VS Code, затем нажми ↻.' : keys.map(key=>`${key}: рекомендуем ${RECOMMENDED[key]}`).join(' · ');
+  $('#config-preview').title = file === 'backpack.js' ? 'bomb: name, color — текст; power 1–50, fuse 1–5 · backpack: три слова в кавычках' : file === 'artifact.js' ? `name: текст · color: ${COLOR_NAMES.join(', ')} · count: 0–${SWARM_MAX} · power: 0–20` : file === 'forest.js' ? Object.entries(FOREST_RECOMMENDED).map(([key, value]) => `${key}: рекомендуем ${value}`).join(' · ') : file === 'forge.js' ? Object.entries(FORGE_RECOMMENDED).map(([key, value]) => `${key}: рекомендуем ${value}`).join(' · ') : file === 'guardian.js' ? Object.entries(GUARDIAN_RECOMMENDED).map(([key, value]) => `${key}: рекомендуем ${value}`).join(' · ') : isRules ? 'Твоё применённое правило. Редактируй в VS Code, затем нажми ↻.' : keys.map(key=>`${key}: рекомендуем ${RECOMMENDED[key]}`).join(' · ');
 }
 
 function resetGame(playing = true) {
-  game = newGame(game.config, game); evidence = freshEvidence(); guardianEvidence = freshGuardianEvidence(); forgeEvidence = freshForgeEvidence(); forestEvidence = { ...freshForestEvidence(), entered: game.area === 'forest' }; artifactEvidence = freshArtifactEvidence(); clearInput();
+  game = newGame(game.config, game); evidence = freshEvidence(); guardianEvidence = freshGuardianEvidence(); forgeEvidence = freshForgeEvidence(); forestEvidence = { ...freshForestEvidence(), entered: game.area === 'forest' }; artifactEvidence = freshArtifactEvidence(); packEvidence = freshPackEvidence(); packToasts.clear(); clearInput();
   refreshOrders({ animate: false });
   if (playing && !configError && learning.phase !== 'intro' && !introReplay) startGame(game);
   previousStatus = undefined; lastHud = ''; updateUI();
@@ -564,7 +662,20 @@ function updateUI() {
   const forestStatus = $('#forest-status'), inForest = game.area === 'forest', t = game.treant;
   // Подпись карты и фон под холстом меняются вместе с областью: лес тёмный, остров бирюзовый.
   $('.canvas-wrap').classList.toggle('in-forest', inForest);
-  const mapCoordinate = inForest ? 'ЛЕС · 30 × 20' : 'ОСТРОВ 01 / 30 × 20', mapName = inForest ? 'DARK FOREST' : 'CRYSTAL ISLAND';
+  // Урок 06: пояс занимает низ экрана по центру, поэтому цель острова уходит наверх, а подсказки — к верху окна.
+  $('.canvas-wrap').classList.toggle('has-belt', Boolean(game.pack)); document.body.classList.toggle('belt-hud', Boolean(game.pack));
+  const inDungeon = inForest && (game.pack?.camera ?? 0) > 120;
+  const mapCoordinate = inDungeon ? 'ПОДЗЕМЕЛЬЕ ДРЕВНЯ' : inForest ? 'ЛЕС · 30 × 20' : 'ОСТРОВ 01 / 30 × 20', mapName = inDungeon ? 'TREANT VAULT' : inForest ? 'DARK FOREST' : 'CRYSTAL ISLAND';
+  // Урок 06: предупреждение по файлу рюкзака висит над полем, пока ошибка не исправлена, — ученик увидит его, когда вернётся из редактора.
+  const alertText = game.pack ? (game.packWarning || game.pack.warnings[0] || '') : '';
+  const packAlert = $('#pack-alert'); packAlert.hidden = !alertText;
+  if (packAlert.textContent !== alertText) packAlert.textContent = alertText;
+  // Зал плит: вопрос мини-уровня стоит над полем крупным текстом, пока герой в подземелье и испытание не пройдено.
+  const drill = game.pack?.drill, inHall = inForest && game.pack && game.pack.camera > 60 && game.player.x < game.pack.grate.x + 30;
+  const drillOn = Boolean(drill) && !drill.done && inHall && !game.pack.banner, question = drillOn && game.pack.own ? drillQuestion(game.pack) : null;
+  const drillLines = !drillOn ? ['', '', ''] : question ? [`Зал плит${drill.passed ? ' · повтор' : ''} · верно подряд: ${drill.round} из 5`, question.code, question.hint] : ['Зал плит', 'плиты пусты', 'Напиши массив backpack в student/backpack.js'];
+  $('#pack-drill').hidden = !drillOn;
+  ['head', 'code', 'hint'].forEach((part, i) => { const node = $(`#pack-drill-${part}`); if (node.textContent !== drillLines[i]) node.textContent = drillLines[i]; });
   if ($('.map-coordinate').textContent !== mapCoordinate) { $('.map-coordinate').textContent = mapCoordinate; $('.map-name').textContent = mapName; }
   const forestText = !inForest || !t ? '' : t.defeated ? `★ Древень побеждён · +${TREANT.reward} очков` : `♣ ${t.name} · ${t.health}/${t.maxHealth} · ${PHASE_LABEL[t.phase]} ("${t.phase}") · удары: ${t.hits}`;
   forestStatus.hidden = !forestText;
@@ -581,7 +692,9 @@ function updateUI() {
   const weaponStatus = $('#weapon-status'), forged = Boolean(game.forgeSettings && game.weaponsReceived);
   weaponStatus.hidden = !forged; $('#weapon-control').hidden = !forged;
   if (forged) {
-    const w = WEAPONS[game.weapon], weaponText = `${w.slot} · ${w.name} · урон ${game.forgeSettings[w.key]}${game.lightning ? ' · молния' : ''}`;
+    const w = WEAPONS[game.weapon], pack = game.pack;
+    // Урок 06: в руке может быть не оружие — тогда статус показывает слово из рюкзака.
+    const weaponText = pack?.own && !heldWeapon(game) ? `в руке: ${pack.hand === undefined ? 'пусто' : `"${pack.hand}"`}` : `${pack?.own ? `[${pack.handSlot}]` : w.slot} · ${w.name} · урон ${game.forgeSettings[w.key]}${game.lightning ? ' · молния' : ''}`;
     if (weaponStatus.textContent !== weaponText) weaponStatus.textContent = weaponText;
   }
   $('#pulse-status').textContent = game.pulseCooldown > 0 ? `Импульс · ${game.pulseCooldown.toFixed(1)} с` : 'Пробел · импульс';
@@ -693,7 +806,12 @@ window.addEventListener('keydown', e => {
   }
   if (e.code === 'Escape' && !e.repeat) { togglePause(game); clearInput(); updateUI(); }
   // Урок 03: клавиши 1, 2, 3 выбирают оружие из кузницы.
-  if (lessonId >= 3 && !e.repeat && /^Digit[123]$/.test(e.code)) { selectWeapon(game, WEAPON_ORDER[Number(e.code.at(-1)) - 1]); trackLearning(); updateUI(); }
+  // Урок 06: те же клавиши зовут take(backpack, slot) ученика, а на находке — put(backpack, slot, item). Клавиша 4 — слот за краем пояса.
+  if (lessonId >= 3 && !e.repeat && /^Digit[1234]$/.test(e.code)) {
+    const number = Number(e.code.at(-1));
+    if (game.pack) pressSlot(game, number - 1); else if (number <= 3) selectWeapon(game, WEAPON_ORDER[number - 1]);
+    trackLearning(); updateUI();
+  }
 });
 window.addEventListener('keyup', e => keys.delete(e.code));
 function pauseOnLeave() { clearInput(); if (game.status === 'playing') { togglePause(game); updateUI(); } }
@@ -721,6 +839,33 @@ function step(input, dt) {
     }
     if (event === 'treant-defeated') { forestEvidence.defeated = true; toast(`Древень побеждён за ${item.hits} ${hitsWord(item.hits)}! Лес посветлел. Через 20 секунд он вернётся.`); }
     if (event === 'lantern-safe') forestEvidence.lanternSafe = true;
+    // Урок 06: палатка, пробные броски, пояс, проход и тайник.
+    const once = (key, message) => { if (!packToasts.has(key)) { packToasts.add(key); toast(message); } };
+    if (event === 'tent-visit') { packEvidence.tent = true; once(item.bomb ? 'bench-ready' : 'bench-empty', item.bomb ? 'Бомба на верстаке. Пробел у верстака — пробный бросок в камень с мишенью.' : 'Верстак пуст. Напиши объект bomb в student/backpack.js и сохрани: бомба появится на верстаке.'); }
+    if (event === 'bomb-throw' && item.test) packEvidence.tests++;
+    if (event === 'rock-break') {
+      if (item.rock === 'test') { packEvidence.cracked = true; once('cracked', 'Пробный камень раскололся: canBreak ответила true. Через пару секунд он срастётся — можно повторять.'); }
+      if (item.rock === 'pile') { packEvidence.rocks = true; toast('Завал взорван! За ним лежит ключ: встань на него и выбери слот клавишей.'); }
+      if (item.rock === 'cliff') { packEvidence.cliff = true; toast('Скала взорвана: в южном тупике кристаллы для роя.'); }
+    }
+    if (event === 'rock-hold') {
+      if (item.missing) once('no-canBreak', 'Взрыв был, а камень цел: игра ждёт функцию canBreak(bomb, rock) в student/backpack.js.');
+      else if (item.rock === 'cliff' && item.kind === 'bomb') once('cliff-bomb', 'Скала · strength 80 обычной бомбе не по силе: у bomb предел power 50. Её берёт только динамит — задание «Динамит» во вкладке «Для быстрых».');
+      else if (item.power !== undefined) once(`hold-${item.rock}-${item.power}`, `Камень выдержал: у бомбы power ${item.power}, у камня strength ${item.strength}. Какое отделение изменить?`);
+    }
+    if (event === 'pack-take') { if (item.ok) packEvidence.takes++; if (item.missing) once('no-take', 'Пояс показал, что лежит в слоте. Чтобы герой взял предмет в руку, нужна твоя функция take(backpack, slot) в student/backpack.js.'); }
+    if (event === 'lianas-hold') once('lianas-hold', 'Лианы режет только топор: он должен лежать в рюкзаке и быть в руке.');
+    if (event === 'lianas-cut') { packEvidence.lianas = true; toast('Лианы срезаны: проход открыт. Впереди завал — оружие камень не берёт.'); }
+    if (event === 'pack-put') {
+      if (item.placed) { packEvidence.puts++; if (item.belt.includes('key')) packEvidence.key = true; if (item.dropped.length) once('dropped', `В слоте уже лежал предмет: "${item.dropped[0]}" выпал рядом. Отойди и вернись, чтобы подобрать его в другой слот.`); }
+      if (item.missing) once('no-put', 'Находку нечем положить: напиши put(backpack, slot, item) в student/backpack.js.');
+    }
+    if (event === 'door-locked') { if (item.missing) once('no-canOpen', 'Дверь тайника ждёт функцию canOpen(hand, door) в student/backpack.js.'); else if (!item.failed) once(`locked-${item.hand}`, `Дверь заперта: canOpen ответила false. В руке ${item.hand === undefined ? 'пусто' : `"${item.hand}"`}, на двери написано need "key".`); }
+    if (event === 'door-open') toast('Дверь тайника открыта: canOpen ответила true. Зайди внутрь, к сундуку.');
+    if (event === 'vault-open') { packEvidence.vault = true; toast('Сундук Древня открыт! Рядом зелье: встань на него и выбери слот. В руке оно лечит по Пробелу.'); }
+    if (event === 'pack-auto') packEvidence.auto = true;
+    if (event === 'dungeon-enter') once('dungeon', 'Подземелье Древня. Первый зал — зал плит: прочитай код в карточке, посчитай слоты с нуля и встань на плиту с ответом. Дальше не видно: мгла.');
+    if (event === 'drill-done') { learning6.received = true; saveProgress(); toast('Зал плит пройден: ты знаешь номера слотов. Решётка открыта, за ней лианы — нужен топор в руке, а в руку достаёт твоя take.'); }
     // Урок 05: мастерская, рой и кора Древня.
     if (event === 'workshop-enter') { artifactEvidence.workshop = true; if (!item.swarm) toast('Банка на верстаке пуста. Напиши объект swarm в student/artifact.js и сохрани: светлячки появятся в банке.'); }
     if (event === 'swarm-received') { learning5.received = true; saveProgress(); toast(`${item.name} с тобой: ${item.count} светлячков кружат вокруг героя. Кристаллы леса зовут новых, рой жалит Древня, когда он рядом.`); }
@@ -776,6 +921,7 @@ function step(input, dt) {
   }
   if (game.phaseWarning !== lastPhaseWarning) { lastPhaseWarning = game.phaseWarning; if (lastPhaseWarning) toast('Древень не понял ответ treantPhase: подсказка в лаборатории.'); }
   if (game.swarmWarning !== lastAmuletWarning) { lastAmuletWarning = game.swarmWarning; if (lastAmuletWarning) toast('Рой не понял функцию: подсказка в лаборатории.'); }
+  if (game.packWarning !== lastPackWarning) { lastPackWarning = game.packWarning; if (lastPackWarning) toast(lastPackWarning); }
   trackLearning(); updateUI();
 }
 // Свидетельства для панели BlockQuest в VS Code: dev-сервер записывает их в .academy/progress.json, и шаг «в игре» закрывается сам.
@@ -801,6 +947,17 @@ function reportEvidence(event, item) {
   if (event === 'sting') report('lesson-05', 'stings', 1, 'count');
   if (event === 'bark-burn') report('lesson-05', 'burned');
   if (event === 'swarm-full' && !item.byGame) report('lesson-05', 'full');
+  if (event === 'tent-visit') report('lesson-06', 'tent');
+  if (event === 'bomb-throw' && item.test) report('lesson-06', 'tests', 1, 'count');
+  if (event === 'rock-break') report('lesson-06', item.rock === 'test' ? 'cracked' : item.rock === 'pile' ? 'rocks' : 'cliff');
+  if (event === 'pack-loaded' && item.packed) report('lesson-06', 'packed');
+  if (event === 'pack-hand' && item.ok) report('lesson-06', 'hand');
+  if (event === 'pack-take' && item.ok) report('lesson-06', 'takes', 1, 'count');
+  if (event === 'lianas-cut') report('lesson-06', 'lianas');
+  if (event === 'pack-put' && item.placed) { report('lesson-06', 'puts', 1, 'count'); if (item.belt.includes('key')) report('lesson-06', 'key'); }
+  if (event === 'vault-open') report('lesson-06', 'vault');
+  if (event === 'pack-auto') report('lesson-06', 'auto');
+  if (event === 'drill-done') report('lesson-06', 'drill');
 }
 let lastTime = 0;
 function frame(now) {
@@ -827,7 +984,8 @@ function checkLessonTypes() {
     { file: 'student/monsters.js', errors: validateMonsters(monstersCandidate).errors, source: monstersSource, defaults: MONSTER_DEFAULTS },
     ...(lessonId >= 3 ? [{ file: 'student/forge.js', errors: validateForge(forgeCandidate).errors, source: forgeSource, defaults: FORGE_DEFAULTS }] : []),
     ...(lessonId >= 4 ? [{ file: 'student/forest.js', errors: validateForest(forestCandidate).errors, source: forestSource, defaults: FOREST_DEFAULTS }] : []),
-    ...(lessonId === 5 ? [{ file: 'student/artifact.js', errors: validateArtifact(artifactCandidate).errors, source: artifactSource, defaults: SWARM_DEFAULTS, lineOf: findSlotLine, example: key => key === 'swarm' ? 'export const swarm = { name: "Светлячки", color: "gold", count: 2, power: 2 };' : `${key}: ${literal(SWARM_DEFAULTS[key])},` }] : []),
+    ...(lessonId >= 6 ? [{ file: BACKPACK_FILE, errors: validateBackpack(packCandidate).errors, source: packSource, defaults: {}, lineOf: findPackLine, example: packExample }] : []),
+    ...(lessonId >= 5 ? [{ file: 'student/artifact.js', errors: validateArtifact(artifactCandidate).errors, source: artifactSource, defaults: SWARM_DEFAULTS, lineOf: findSlotLine, example: key => key === 'swarm' ? 'export const swarm = { name: "Светлячки", color: "gold", count: 2, power: 2 };' : `${key}: ${literal(SWARM_DEFAULTS[key])},` }] : []),
   ].filter(check => check.errors.length) : [];
   for (const file of [...typeErrorFiles]) if (!checks.some(check => check.file === file)) { typeErrorFiles.delete(file); clearFileError(file); }
   checks.forEach(({ file, errors, source, defaults, lineOf, example }, i) => {
@@ -848,7 +1006,11 @@ function clearFileError(file) {
   if (!configError) window.dispatchEvent(new Event('blockquest:config-applied'));
 }
 
+// Отметку сброса игра проверяет при загрузке, при возврате в окно и по сигналу dev-сервера.
+void applyResets();
+window.addEventListener('focus', () => void applyResets());
 if (import.meta.hot) {
+  import.meta.hot.on('academy:reset', () => void applyResets(true));
   import.meta.hot.accept('../../../student/config.js', (next) => {
     if (!next) { reportRuntimeError('student/config.js'); return; }
     const wasError = configError; clearFileError('student/config.js');
@@ -955,9 +1117,10 @@ if (import.meta.hot) {
     artifactCandidate = next; typeErrorFiles.delete('student/artifact.js'); clearFileError('student/artifact.js');
     if (!checkLessonTypes().has('student/artifact.js')) {
       artifactModule = next; artifactResults = evaluateArtifact(artifactModule, artifactSource);
-      if (lessonId === 5) {
-        const received = game.swarmReceived;
+      if (lessonId >= 5) {
+        const received = game.swarmReceived || lessonId >= 6;
         setArtifact(game, next); game.swarmReceived = received && Boolean(game.swarm);
+        if (lessonId >= 6) setBackpack(game, packModule);
         const r = artifactResults;
         toast(game.artifactWarnings.length ? 'Проверь student/artifact.js: подсказка в лаборатории.' : r.object.status === 'missing' ? 'Файл сохранён. Игра ждёт объект swarm: банка в мастерской пока пуста.' : r.object.status !== 'passed' ? `Рой: ${r.object.message}` : game.swarmReceived ? `Рой пересобран: «${game.swarm.label}», светлячков ${game.swarm.item.count}.` : `${game.swarm.item.name} ждут в банке на верстаке мастерской. Зайди за ними.`);
       } else toast('Мастерская сохранена. Открой «Урок 05» в лаборатории, чтобы зайти в неё.');
@@ -968,6 +1131,26 @@ if (import.meta.hot) {
     if (source) artifactSource = source.default;
     if (typeErrorFiles.has('student/artifact.js')) checkLessonTypes();
     artifactResults = evaluateArtifact(artifactModule, artifactSource);
+    missionSignature = ''; trackLearning(); renderConfig();
+  });
+  // Урок 06: сохранение рюкзака пересобирает бомбу и пояс; карточки пересчитываются.
+  import.meta.hot.accept('../../../student/backpack.js', next => {
+    if (!next) { reportRuntimeError(BACKPACK_FILE); return; }
+    packCandidate = next; typeErrorFiles.delete(BACKPACK_FILE); clearFileError(BACKPACK_FILE);
+    if (!checkLessonTypes().has(BACKPACK_FILE)) {
+      packModule = next; packResults = evaluateBackpack(packModule, packSource);
+      if (lessonId >= 6) {
+        setBackpack(game, next);
+        const pack = game.pack, shown = pack.belt.map(item => item === undefined ? 'пусто' : `"${item}"`).join(', ');
+        toast(pack.warnings.length ? pack.warnings[0] : packResults.bomb.status === 'missing' && !pack.own ? 'Файл сохранён. Игра ждёт объект bomb: верстак в палатке пока пуст.' : !pack.own ? `Бомба «${pack.bomb.name}» на верстаке: power ${pack.bomb.power}, fuse ${pack.bomb.fuse}. Испытай её у палатки.` : `Рюкзак: ${shown}. ${pack.note}`);
+      } else toast('Рюкзак сохранён. Открой «Урок 06» в лаборатории.');
+    }
+    clearInput(); missionSignature = ''; renderConfig(); trackLearning(); updateUI();
+  });
+  import.meta.hot.accept('../../../student/backpack.js?raw', source => {
+    if (source) packSource = source.default;
+    if (typeErrorFiles.has(BACKPACK_FILE)) checkLessonTypes();
+    packResults = evaluateBackpack(packModule, packSource);
     missionSignature = ''; trackLearning(); renderConfig();
   });
 }
@@ -990,6 +1173,9 @@ if (import.meta.env.DEV && new URLSearchParams(location.search).has('test')) {
     get learning5() { return learning5; },
     get artifactEvidence() { return artifactEvidence; },
     get artifactResults() { return artifactResults; },
+    get learning6() { return learning6; },
+    get packEvidence() { return packEvidence; },
+    get packResults() { return packResults; },
     switchLesson,
   };
 }

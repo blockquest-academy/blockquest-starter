@@ -1,5 +1,7 @@
-import { spawn, portal, crystalSpawns, monsterSpawns, beetleSpawns, moveBody, FORGE_SITE, setForgeOpen, inForgeYard, setArea, setWorkshopOpen } from '../world/island.js';
-import { FOREST_ENTRY, FOREST_EXIT_X, WORKSHOP, WORKSHOP_LIGHT, FOREST_CRYSTALS } from '../world/forest.js';
+import { spawn, portal, crystalSpawns, monsterSpawns, beetleSpawns, moveBody, canStand, FORGE_SITE, setForgeOpen, inForgeYard, setArea, setWorkshopOpen, setTrailOpen, setTrailBlocks } from '../world/island.js';
+import { FOREST_ENTRY, FOREST_EXIT_X, WORKSHOP, WORKSHOP_LIGHT, FOREST_CRYSTALS, TENT, TENT_LIGHT, TRAIL, TRAIL_FOREST_CRYSTALS, WORLD_WIDTH, DUNGEON_X } from '../world/forest.js';
+import { validateBackpack, canBreakFor, takeFor, putFor, canOpenFor, chooseSlotFor, blastFor, ITEMS, GAME_BELT, ROCKS, DOOR, FINDS, BELT_SIZE, THROW_COOLDOWN, POTION_COOLDOWN, POTION_HEAL, itemColor } from './backpack.js';
+import { describeAny } from './artifact.js';
 import { validateArtifact, labelFor, joinFor, shakeFor, stingFor, burnFor, colorOf, SWARM_MAX, STING_RANGE, STING_INTERVAL, BURN_TIME, CRYSTAL_RESPAWN, CRYSTAL_REWARD } from './artifact.js';
 import { validateForest, lanternsFrom, inLight, lanternLighting, PHASE_STATS, PHASE_LABEL, TREANT, spawnTreant, phaseFor, saysFor } from './forest.js';
 import { validateConfig } from './config.js';
@@ -33,6 +35,8 @@ export function createGame(rawConfig, crystalRule) {
     area: 'island', forestModule: null, forestSettings: null, forestWarnings: [], forestFunctions: null, lanterns: [], treant: null, phaseWarning: '', gateOpen: false, forestGlow: 0, forestVisits: 0,
     // Урок 05: мастерская в лесу, кристаллы леса и рой светлячков — объект ученика. Древень урока 05 в коре: её жжёт только рой.
     artifactModule: null, artifactSettings: null, artifactStatus: 'missing', artifactWarnings: [], artifactFunctions: null, workshop: null, forestCrystals: [], swarm: null, swarmReceived: false, swarmWarning: '', inWorkshop: false, workshopVisits: 0, safeTime: 0, safeReported: false,
+    // Урок 06: рюкзак. Пояс из трёх слотов — массив ученика, бомба — его объект; проход к тайнику Древня.
+    pack: null, packWarning: '',
   };
 }
 
@@ -44,6 +48,7 @@ export function restartGame(game) {
   // Новая попытка из леса начинается у входа в лес: до Древня не нужно идти через весь остров.
   if (game.forestSettings) { setForest(next, game.forestModule); if (game.area === 'forest') enterForest(next, { quiet: true }); }
   if (game.workshop) { setArtifact(next, game.artifactModule); next.swarmReceived = game.swarmReceived; }
+  if (game.pack) setBackpack(next, game.pack.module);
   return next;
 }
 // Урок 03: каждое сохранение student/forge.js перековывает оружие и открывает тропу к кузнице.
@@ -113,7 +118,9 @@ export function setForgeStatus(game, { rack, lightning, says, mood } = {}) {
   if (game.smith) { if (says !== undefined) game.smith.says = says; if (mood && game.smith.celebrate <= 0) game.smith.mood = mood; }
 }
 // Урон удара: оружие, выданное кузнецом (урок 03), иначе pulseDamage хранителя (урок 02) или 10.
-const armed = game => Boolean(game.forgeSettings && game.weaponsReceived);
+const armed = game => Boolean(game.forgeSettings && game.weaponsReceived) && handKind(game) === 'weapon';
+// Оружие в руке героя для отрисовки: в уроке 06 в руке может быть бомба, ключ или зелье — тогда оружия нет.
+export const heldWeapon = game => armed(game) ? game.weapon : null;
 function pulseDamage(game) {
   if (armed(game)) return game.forgeSettings[WEAPONS[game.weapon].key];
   return game.guardianSettings?.pulseDamage ?? GUARDIAN_DEFAULTS.pulseDamage;
@@ -323,7 +330,7 @@ export function updateGame(game, input, delta) {
 function stepGame(game, input, dt) {
   if (game.status !== 'playing') return;
   game.time += dt;
-  setArea(game.area);
+  setArea(game.area); syncTrail(game);
   const forest = game.area === 'forest';
   for (const key of ['pulse', 'pulseCooldown', 'dashCooldown', 'dashTime', 'shake', 'damageFlash']) game[key] = Math.max(0, game[key] - dt);
   const p = game.player;
@@ -346,7 +353,10 @@ function stepGame(game, input, dt) {
     // Рывок рвёт паутину паука.
     if (p.webbed > 0) { p.webbed = 0; game.texts.push({ x: p.x, y: p.y - 50, text: 'Вырвался!', life: 1.2, color: '#e9f1f4' }); }
   }
-  if (input.pulse && game.pulseCooldown === 0) {
+  if (magnitude) p.aim = { x, y };
+  if (game.pack) game.pack.cooldown = Math.max(0, game.pack.cooldown - dt);
+  if (input.pulse && game.pack && packPulse(game)) { /* урок 06: в руке не оружие — бросок бомбы, зелье или подсказка */ }
+  else if (input.pulse && game.pulseCooldown === 0) {
     const stats = weaponStats(game);
     game.pulse = 0.38;
     game.pulseCooldown = stats.cooldown;
@@ -357,7 +367,7 @@ function stepGame(game, input, dt) {
     if (game.pulseWeapon === 'axe') burst(game, p.x + p.facing * 30, p.y + 2, '#8a6a3a', 8);
     if (game.pulseWeapon === 'hammer') { game.shake = Math.max(game.shake, 0.14); burst(game, p.x, p.y + 4, '#c9b98a', 12); }
     if (game.rack.spark) burst(game, p.x + p.facing * 20, p.y - 16, '#ffe08a', 10);
-    if (forest) hitTreant(game, stats);
+    if (forest) { hitTreant(game, stats); hitTrail(game, stats); }
     else {
       for (const m of game.monsters) if (!m.dead && distance(p, m) < stats.reach) {
         m.stun = 2.2 * stats.stun;
@@ -671,9 +681,10 @@ export function setForest(game, raw) {
   Object.assign(game, { forestModule: raw, forestSettings: settings, forestWarnings: warnings, forestFunctions, phaseWarning: '', gateOpen: true, lanterns: lanternsFrom(settings) });
   // Ворота открыты: паук урока 03 больше не стережёт их, путь в лес свободен.
   game.spider = null; game.webs = []; game.player.webbed = 0;
-  game.treant ??= spawnTreant();
+  // В уроке 06 Древень повержен: сохранение student/forest.js его не возвращает.
+  if (!game.pack) game.treant ??= spawnTreant();
   updateTreantPhase(game, { announce: false });
-  game.treant.says = saysFor(game.forestFunctions, game.treant.phase);
+  if (game.treant) game.treant.says = saysFor(game.forestFunctions, game.treant.phase);
   return warnings;
 }
 export function removeForest(game) {
@@ -690,7 +701,7 @@ export function enterForest(game, { quiet = false } = {}) {
   if (game.treant) Object.assign(game.treant, { chasing: false, waiting: false, attack: null, shove: null });
   if (quiet) return;
   game.forestVisits++;
-  game.texts.push({ x: FOREST_ENTRY.x + 70, y: FOREST_ENTRY.y - 44, text: 'Лес. Спасение — в свете фонарей', life: 3, color: '#dff5c8' });
+  game.texts.push({ x: FOREST_ENTRY.x + 70, y: FOREST_ENTRY.y - 44, text: game.pack ? 'Лес. Древень повержен: за пнём — проход' : 'Лес. Спасение — в свете фонарей', life: 3, color: '#dff5c8' });
   game.events.push('forest-enter');
 }
 export function leaveForest(game, { quiet = false } = {}) {
@@ -701,7 +712,7 @@ export function leaveForest(game, { quiet = false } = {}) {
 }
 export const playerInLight = game => game.area === 'forest' && inLight(activeLights(game), game.player);
 // Свет леса: три фонаря и, в уроке 05, лампа мастерской. В свете Древень не нападает и из света не бьют.
-export const activeLights = game => game.workshop ? [...game.lanterns, game.workshop.light] : game.lanterns;
+export const activeLights = game => [...game.lanterns, ...(game.workshop ? [game.workshop.light] : []), ...(game.pack ? [game.pack.light] : [])];
 
 // Урок 05: мастерская. Сохранение student/artifact.js собирает рой заново по объекту ученика; Древень обрастает корой.
 export function setArtifact(game, raw) {
@@ -895,6 +906,7 @@ function updateForest(game, dt) {
       if (distance(p, c) < 23) takeForestCrystal(game, c);
     }
   }
+  if (game.pack) updateTrail(game, dt);
   if (!t) return;
   t.flash = Math.max(0, t.flash - dt); t.wobble = Math.max(0, t.wobble - dt); t.grow = Math.max(0, t.grow - dt);
   const wasBurning = t.burning > 0;
@@ -1007,4 +1019,492 @@ function takeSecret(game) {
   burst(game, game.secret.x, game.secret.y, '#ffe28a', 28);
   game.texts.push({ x: game.secret.x, y: game.secret.y - 30, text: `+${reward} · секрет!`, life: 2, color: '#ffe7a3' });
   game.events.push({ type: 'secret', reward });
+}
+
+// ─── Урок 06: рюкзак ─────────────────────────────────────────────────────────────────────────────
+// Древень повержен, за его пнём проход к тайнику: лианы, завал и дверь. Пояс героя — массив backpack из student/backpack.js,
+// бомба — объект bomb. Игра зовёт canBreak, take, put и canOpen ученика; без функции говорит, чего ждёт.
+const packRock = (key, site, radius) => ({ key, ...site, ...ROCKS[key], radius, broken: false, regrow: 0, flash: 0 });
+function freshPack() {
+  return {
+    module: null, fns: {}, bomb: null, dynamite: null, warnings: [], errors: [], own: false, packed: false,
+    belt: [...GAME_BELT], fileBelt: null, hand: undefined, handSlot: -1, lastSlot: null, note: '', cooldown: 0, potion: 0,
+    bombs: [], blasts: [], flights: [], pickups: [], nextId: 1, near: null, atBench: false,
+    rocks: { test: packRock('test', TENT.rock, 14), pile: packRock('pile', TRAIL.pile, 17), cliff: packRock('cliff', TRAIL.cliff, 17) },
+    lianas: { ...TRAIL.lianas, radius: 17, hp: 3, cut: false, shake: 0 },
+    // Зал плит: мини-уровень про номера слотов. Пока он не пройден, решётка на выходе из зала закрыта.
+    grate: { ...TRAIL.grate, radius: 17, open: 0 },
+    // done — текущая серия пройдена; passed — зал пройден хотя бы раз (решётка открыта навсегда); rune — руна повтора.
+    drill: { round: 0, done: false, passed: false, replays: 0, plate: -1, dwell: 0, armed: true, flash: null, rounds: drillRounds(), rune: { dwell: 0, armed: true } },
+    door: { ...TRAIL.door, radius: 17, open: false, shake: 0, ask: 0, glow: 0 },
+    chest: { ...TRAIL.chest, open: false, t: 0 },
+    monsters: TRAIL.monsters.map((m, id) => ({ ...m, home: { ...m }, id, type: 'slime', radius: 10, stun: 0, phase: id * 2.1 + 0.5, health: 40, maxHealth: 40, dead: false, respawn: 0 })),
+    light: { key: 'tent', ...TENT.fire, radius: TENT_LIGHT, name: 'Костёр' },
+    // Подземелье: камера едет за героем, когда он прошёл лианы; за завалом и за дверью — мгла, пока их не убрали.
+    camera: 0, follow: false, entered: false, banner: null, reveal: { entry: 0, depths: 0, vault: 0 },
+    torches: TRAIL.torches.map(torch => ({ ...torch, lit: 0 })),
+  };
+}
+// Каждое сохранение student/backpack.js пересобирает бомбу и пояс. Пояс возвращается к списку из файла,
+// только если ученик изменил сам список: правка функций не отнимает найденный ключ.
+export function setBackpack(game, raw) {
+  const v = validateBackpack(raw);
+  const fns = Object.fromEntries(Object.entries(raw || {}).filter(([, value]) => typeof value === 'function'));
+  const pack = game.pack ?? freshPack();
+  const own = Boolean(v.belt.items), literal = own ? [...v.belt.items] : null;
+  const sameLiteral = literal !== null && pack.fileBelt !== null && literal.every((item, i) => item === pack.fileBelt[i]);
+  Object.assign(pack, { module: raw, fns, bomb: v.bomb.settings, dynamite: v.dynamite.status === 'ok' ? v.dynamite.settings : null, warnings: v.warnings, errors: v.errors, own, packed: own && v.belt.known });
+  if (!own) { pack.belt = [...GAME_BELT]; pack.lastSlot = null; }
+  else if (!sameLiteral) { pack.belt = literal; pack.lastSlot = null; }
+  pack.fileBelt = literal;
+  game.pack = pack; game.packWarning = '';
+  // Древень побеждён в уроке 05: в лесу урока 06 его нет, на его месте пень.
+  game.treant = null;
+  syncTrail(game);
+  game.forestCrystals = [...TRAIL_FOREST_CRYSTALS, ...TRAIL.crystals].map((p, id) => ({ ...p, id, taken: false, respawn: 0 }));
+  restoreFinds(game);
+  refreshHand(game);
+  game.events.push({ type: 'pack-loaded', own, packed: pack.packed, bomb: Boolean(pack.bomb) });
+  return v;
+}
+export function removeBackpack(game) {
+  if (!game.pack) { setTrailOpen(false); return; }
+  game.pack = null; game.packWarning = '';
+  setTrailOpen(false);
+  game.forestCrystals = game.workshop ? FOREST_CRYSTALS.map((p, id) => ({ ...p, id, taken: false, respawn: 0 })) : [];
+}
+// Карта прохода и то, что его сейчас закрывает: решает игра перед каждым шагом и кадром.
+export function syncTrail(game) {
+  const pack = game.pack;
+  setTrailOpen(Boolean(pack));
+  if (!pack) return;
+  const blocks = Object.values(pack.rocks).filter(rock => !rock.broken);
+  if (!pack.lianas.cut) blocks.push(pack.lianas);
+  if (!pack.drill.passed) blocks.push(pack.grate);
+  if (!pack.door.open) blocks.push(pack.door);
+  setTrailBlocks(blocks);
+}
+// Зал плит: мини-уровень про номера слотов. Ответ нельзя прочитать с плиты — его надо вычислить.
+// У вопроса два вида: «items» — над плитами висят предметы, номера стёрты (что вернёт код?);
+// «numbers» — на плитах номера, предметы спрятаны (какой номер стоит вместо знака вопроса?).
+const DRILL_ROUNDS = 5;
+const DRILL_PLACES = [['Первый', 0], ['Второй', 1], ['Последний', 2]];
+const pick = (random, count) => Math.min(count - 1, Math.floor(random() * count));
+// Серия из пяти: слот по номеру, номер по предмету, а дальше в случайном порядке — номер в переменной slot,
+// место предмета («первый», «последний») и слот за краем массива. Значения каждый раз новые.
+// Нужны пять верных ответов подряд: ошибка сбрасывает серию и собирает новые вопросы — угадать или запомнить не выйдет.
+export function drillRounds(random = Math.random) {
+  const first = pick(random, 3), other = (first + 1 + pick(random, 2)) % 3;
+  const tail = [{ kind: 'slot', index: other }, { kind: 'place', place: pick(random, 3) }, { kind: 'edge' }]
+    .map(round => ({ round, key: random() })).sort((a, b) => a.key - b.key).map(entry => entry.round);
+  return [{ kind: 'index', index: first }, { kind: 'find', item: pick(random, 3) }, ...tail];
+}
+export function drillQuestion(pack) {
+  const belt = pack.belt, round = pack.drill.rounds[Math.min(pack.drill.round, DRILL_ROUNDS - 1)];
+  // плиты с тем же значением, что в этом слоте: одинаковые предметы — одинаково верный ответ
+  const same = index => [0, 1, 2, 3].filter(i => belt[i] === belt[index]);
+  const filled = [0, 1, 2].filter(i => belt[i] !== undefined);
+  const ask = (show, code, accept) => {
+    const hint = show === 'items' ? 'Что вернёт код? Встань на плиту с ответом' : 'Какой номер вместо «?» — встань на него';
+    return { show, code, hint, text: `${code} · ${hint}`, accept };
+  };
+  if (round.kind === 'find' && filled.length) { const index = filled[round.item % filled.length]; return ask('numbers', `backpack[?] → "${belt[index]}"`, same(index)); }
+  if (round.kind === 'place') { const [word, index] = DRILL_PLACES[round.place]; return ask('numbers', `${word} предмет массива: backpack[?]`, [index === 2 && filled.length ? filled.at(-1) : index]); }
+  if (round.kind === 'edge') return ask('items', 'backpack[3] → ?', same(3));
+  if (round.kind === 'slot') return ask('items', `const slot = ${round.index};  backpack[slot] → ?`, same(round.index));
+  return ask('items', `backpack[${round.index ?? 0}] → ?`, same(round.index ?? 0));
+}
+// Испытание идёт: герой в зале плит, на плитах массив ученика, решётка ещё закрыта.
+export const drillActive = game => Boolean(game.pack?.own && !game.pack.drill.done && game.area === 'forest' && game.pack.camera > 60 && game.player.x < game.pack.grate.x + 30);
+const plateText = (pack, index) => `backpack[${index}] → ${pack.belt[index] === undefined ? 'undefined' : describeAny(pack.belt[index])}`;
+// Герой постоял на плите — это ответ. Верный двигает испытание дальше, неверный показывает, что лежит на этой плите.
+function updateDrill(game, dt) {
+  const pack = game.pack, p = game.player, drill = pack.drill;
+  if (drill.flash) { drill.flash.t += dt; if (drill.flash.t > 1.4) drill.flash = null; }
+  if (drill.done && !drill.passed) drill.passed = true; // зал, восстановленный после перезагрузки страницы
+  if (drill.passed) pack.grate.open = Math.min(1, pack.grate.open + dt / 0.9);
+  if (drill.done) { updateRune(game, dt); return; }
+  const plate = TRAIL.plates.find(q => Math.hypot(p.x - q.x, p.y - q.y) < 17);
+  if (!plate) { drill.plate = -1; drill.dwell = 0; drill.armed = true; return; }
+  if (!drill.armed || (drill.plate = plate.index, drill.dwell += dt, drill.dwell < 0.4)) return;
+  drill.armed = false; drill.dwell = 0;
+  const say = (text, color) => game.texts.push({ x: plate.x, y: plate.y - 72, text, life: 2.6, color });
+  if (!pack.own) { say('плиты пусты: напиши массив backpack', '#d8dccf'); game.events.push({ type: 'drill-answer', ok: false, empty: true }); return; }
+  const question = drillQuestion(pack), ok = question.accept.includes(plate.index);
+  drill.flash = { plate: plate.index, ok, t: 0 };
+  say(`${ok ? '✔' : '✘ это'} ${plateText(pack, plate.index)}`, ok ? '#c8ffb0' : '#ffb4a2');
+  game.events.push({ type: 'drill-answer', ok, round: drill.round, plate: plate.index });
+  if (!ok) {
+    // Ошибка: серия начинается заново, вопросы идут в новом порядке.
+    if (drill.round > 0) game.texts.push({ x: plate.x, y: plate.y - 90, text: 'серия сброшена: нужно пять подряд', life: 2.6, color: '#ffb4a2' });
+    drill.round = 0; drill.rounds = drillRounds();
+    return;
+  }
+  drill.round++;
+  if (drill.round < DRILL_ROUNDS) return;
+  drill.done = true; drill.rune.armed = false; game.shake = Math.max(game.shake, 0.14);
+  // Повтор: решётка уже открыта, зал просто пройден ещё раз.
+  if (drill.passed) {
+    burst(game, plate.x, plate.y - 20, '#ffe28a', 24);
+    game.texts.push({ x: plate.x, y: plate.y - 108, text: 'Испытание пройдено ещё раз!', life: 3, color: '#ffe7a3' });
+    game.events.push({ type: 'drill-again', replays: drill.replays });
+    return;
+  }
+  drill.passed = true;
+  burst(game, pack.grate.x, pack.grate.y - 12, '#ffe28a', 30);
+  game.texts.push({ x: plate.x, y: plate.y - 108, text: 'Испытание пройдено!', life: 3, color: '#ffe7a3' });
+  game.texts.push({ x: pack.grate.x - 30, y: pack.grate.y - 50, text: 'Решётка открыта', life: 3, color: '#c8ffb0' });
+  game.events.push({ type: 'drill-done' });
+}
+// Руна повтора: зал пройден — герой постоял на руне, и испытание начинается заново с новыми вопросами.
+// Решётка остаётся открытой: повтор — тренировка, пройденное не отнимается.
+const RUNE_DWELL = 0.9;
+function updateRune(game, dt) {
+  const pack = game.pack, p = game.player, drill = pack.drill, rune = drill.rune;
+  if (!pack.own || Math.hypot(p.x - TRAIL.rune.x, p.y - TRAIL.rune.y) > 16) { rune.dwell = 0; rune.armed = true; return; }
+  if (!rune.armed || (rune.dwell += dt, rune.dwell < RUNE_DWELL)) return;
+  rune.dwell = 0; rune.armed = false;
+  Object.assign(drill, { done: false, round: 0, rounds: drillRounds(), plate: -1, dwell: 0, armed: true, flash: null, replays: drill.replays + 1 });
+  burst(game, TRAIL.rune.x, TRAIL.rune.y - 8, '#6ff2ff', 22);
+  game.texts.push({ x: TRAIL.rune.x, y: TRAIL.rune.y - 76, text: 'Зал плит: ещё раз. Пять верных подряд', life: 3, color: '#bfe6ff' });
+  game.events.push({ type: 'drill-restart', replays: drill.replays });
+}
+export const runeProgress = pack => pack.drill.done && pack.own ? Math.min(1, pack.drill.rune.dwell / RUNE_DWELL) : 0;
+// Мгла подземелья: что лежит за целыми лианами, за завалом и за закрытой дверью, игрок не видит.
+export const shrouded = (pack, x) => (!pack.lianas.cut && x > pack.lianas.x + 16) || (!pack.rocks.pile.broken && x > pack.rocks.pile.x + 20) || (!pack.door.open && x > pack.door.x + 20);
+const SCREEN = 960;
+// Камера: на поляне стоит как раньше; за лианами плавно догоняет героя и ведёт его чуть левее центра — впереди видно больше.
+function updateCamera(game, dt) {
+  const pack = game.pack, p = game.player;
+  if (!pack.follow && p.x > 864) {
+    pack.follow = true;
+    if (!pack.entered) { pack.entered = true; pack.banner = { text: 'ПОДЗЕМЕЛЬЕ ДРЕВНЯ', t: 0 }; game.events.push({ type: 'dungeon-enter' }); }
+  } else if (pack.follow && p.x < 824) pack.follow = false;
+  const target = pack.follow ? Math.min(WORLD_WIDTH - SCREEN, Math.max(0, p.x - SCREEN * 0.42)) : 0;
+  pack.camera += (target - pack.camera) * Math.min(1, dt * 4.5);
+  if (Math.abs(target - pack.camera) < 0.5) pack.camera = target;
+  if (pack.banner) { pack.banner.t += dt; if (pack.banner.t > 3.4) pack.banner = null; }
+  if (pack.lianas.cut) pack.reveal.entry = Math.min(1, pack.reveal.entry + dt / 0.9);
+  if (pack.rocks.pile.broken) pack.reveal.depths = Math.min(1, pack.reveal.depths + dt / 1.3);
+  if (pack.door.open) pack.reveal.vault = Math.min(1, pack.reveal.vault + dt / 1.8);
+  for (const torch of pack.torches) {
+    if (torch.lit > 0) { torch.lit = Math.min(1, torch.lit + dt * 2); continue; }
+    if (p.x > torch.x - 36 && !shrouded(pack, torch.x)) { torch.lit = 0.01; burst(game, torch.x, torch.y - 6, '#ffb84a', 10); game.events.push('torch'); }
+  }
+}
+// Ключ и зелье не теряются: если их нет ни в рюкзаке, ни на земле, они ждут на своём месте.
+function restoreFinds(game) {
+  const pack = game.pack, missing = name => !pack.belt.includes(name) && !pack.pickups.some(p => p.name === name);
+  if (!pack.door.open && missing('key')) pack.pickups.push({ id: pack.nextId++, ...FINDS.key, ...TRAIL.key, fresh: false, age: 0 });
+  if (pack.chest.open && missing('potion')) pack.pickups.push({ id: pack.nextId++, ...FINDS.potion, ...TRAIL.potion, fresh: false, age: 0 });
+}
+const handState = (pack, item) => item === undefined || item === 'empty' ? 'none' : item === 'dynamite' && !pack.dynamite ? 'unknown' : ITEMS[item] ? 'ok' : 'unknown';
+// Что в руке: оружие бьёт, бомбу бросают, зелье пьют, ключ несут к двери. Без массива ученика — оружие игры.
+function handKind(game) {
+  const pack = game.pack;
+  if (!pack || !pack.own) return 'weapon';
+  const state = handState(pack, pack.hand);
+  return state === 'ok' ? ITEMS[pack.hand].kind : state;
+}
+const handProblem = (pack, item) => item === undefined ? 'в руке пусто: undefined' : item === 'empty' ? 'в руке пусто: "empty"' : `"${item}" — такого предмета нет`;
+function say(game, text, color = '#d8dccf', life = 1.6, lift = 58) {
+  game.texts.push({ x: game.player.x, y: game.player.y - lift, text, life, color });
+}
+function setHand(game, item, slot, note, announce) {
+  const pack = game.pack, state = handState(pack, item);
+  pack.hand = item; pack.note = state === 'ok' ? note : handProblem(pack, item);
+  pack.handSlot = slot !== null && pack.belt[slot] === item ? slot : pack.belt.indexOf(item);
+  if (state === 'ok' && ITEMS[item].kind === 'weapon') game.weapon = item;
+  if (announce) say(game, pack.note, state === 'ok' ? '#ffe7a3' : '#d8dccf');
+  return state;
+}
+// Рука после сохранения файла и после put: слот, выбранный последней клавишей (без клавиши — слот 0), и ответ take(backpack, slot).
+function refreshHand(game, announce = false) {
+  const pack = game.pack;
+  if (!pack.own) { pack.hand = game.weapon; pack.handSlot = GAME_BELT.indexOf(game.weapon); pack.note = ''; return; }
+  const slot = pack.lastSlot ?? 0, taken = takeFor(pack.fns, pack.belt, slot);
+  if (taken.missing || taken.warning) {
+    pack.hand = undefined; pack.handSlot = -1; pack.note = taken.missing ? 'рука пуста: напиши take' : 'рука пуста: take ответила не словом';
+    if (taken.warning) game.packWarning = taken.warning;
+    return;
+  }
+  const state = setHand(game, taken.item, slot, `take(backpack, ${slot}) → ${describeAny(taken.item)}`, announce);
+  game.events.push({ type: 'pack-hand', item: taken.item, ok: state === 'ok' });
+}
+// Находка под ногами героя; у верстака, когда put уже написана, — бомба с верстака.
+function nearestPickup(game) {
+  const pack = game.pack, p = game.player;
+  if (game.area !== 'forest') return null;
+  let near = null;
+  // Только что выпавший предмет не подбирается, пока герой не отойдёт: клавиша после put снова достаёт из слота.
+  for (const q of pack.pickups) { const d = distance(p, q); if (!q.fresh && d < 24 && (!near || d < distance(p, near))) near = q; }
+  if (!near && pack.atBench && pack.bomb && pack.own && typeof pack.fns.put === 'function') near = { id: 'bench', name: 'bomb', color: pack.bomb.color, x: TENT.bench.x, y: TENT.bench.y - 14 };
+  return near;
+}
+// Клавиши 1, 2, 3 (и 4 для быстрых): на находке — put в этот слот, иначе take из этого слота.
+export function pressSlot(game, slot) {
+  const pack = game.pack;
+  if (!pack) return;
+  if (!pack.own) { if (GAME_BELT[slot]) { selectWeapon(game, GAME_BELT[slot]); refreshHand(game); } return; }
+  const near = nearestPickup(game);
+  if (near && slot < BELT_SIZE) { putItem(game, near, slot); return; }
+  // Зал плит: пока идёт испытание, клавиши не подсказывают, что лежит в слоте, — номер ученик считает сам.
+  if (drillActive(game)) { pack.note = 'Зал плит: клавиши молчат — считай слоты сам'; say(game, 'клавиши молчат: считай сам', '#d8dccf'); return; }
+  const taken = takeFor(pack.fns, pack.belt, slot);
+  if (taken.missing) {
+    // Функции take ещё нет: пояс показывает, что лежит в слоте с этим номером, — массив виден раньше, чем написан код.
+    const value = pack.belt[slot], text = `backpack[${slot}] → ${value === undefined ? 'undefined' : describeAny(value)}`;
+    pack.peek = { slot, t: 0 }; pack.note = `${text} · взять в руку — функция take`;
+    say(game, text, value === undefined ? '#d8dccf' : '#bfe6ff');
+    game.events.push({ type: 'pack-take', slot, missing: true }); return;
+  }
+  if (taken.warning) { game.packWarning = taken.warning; say(game, 'take ответила не словом'); game.events.push({ type: 'pack-take', slot, failed: true }); return; }
+  game.packWarning = '';
+  pack.lastSlot = slot;
+  const state = setHand(game, taken.item, slot, `take(backpack, ${slot}) → ${describeAny(taken.item)}`, true);
+  game.events.push({ type: 'pack-take', slot, item: taken.item, ok: state === 'ok' });
+}
+const countOf = (list, name) => list.filter(item => item === name).length;
+// put(backpack, slot, item) ученика кладёт находку. Что исчезло из рюкзака — падает рядом и подбирается так же.
+function putItem(game, pickup, slot, auto = false) {
+  const pack = game.pack, p = game.player, item = { name: pickup.name, color: pickup.color };
+  const result = putFor(pack.fns, pack.belt, slot, item);
+  if (result.missing) { say(game, 'нужна функция put'); game.events.push({ type: 'pack-put', slot, item: item.name, missing: true }); return false; }
+  if (result.warning) { game.packWarning = result.warning; say(game, 'put: рюкзак не понял ответ'); game.events.push({ type: 'pack-put', slot, item: item.name, failed: true }); return false; }
+  game.packWarning = '';
+  const before = pack.belt, after = result.belt;
+  const placed = countOf(after, item.name) > countOf(before, item.name);
+  const lost = [...new Set(before)].flatMap(name => Array(Math.max(0, countOf(before, name) - countOf(after, name))).fill(name)).filter(name => ITEMS[name]);
+  pack.belt = after;
+  if (placed) {
+    if (pickup.id !== 'bench') pack.pickups = pack.pickups.filter(q => q.id !== pickup.id);
+    pack.flights.push({ name: item.name, color: item.color, x: pickup.x, y: pickup.y - 10, slot: after.findIndex((name, i) => name === item.name && before[i] !== item.name), t: 0 });
+  }
+  const spots = [[-26, 12], [26, 12], [0, 26], [0, -24], [-26, -12], [26, -12]].map(([dx, dy]) => ({ x: p.x + dx, y: p.y + dy })).filter(spot => canStand(spot.x, spot.y, 6));
+  lost.forEach((name, i) => {
+    const spot = spots[i % Math.max(1, spots.length)] ?? { x: p.x, y: p.y };
+    pack.pickups.push({ id: pack.nextId++, name, color: itemColor(name, pack.bomb, pack.dynamite), x: spot.x, y: spot.y, fresh: true, age: 0, from: { x: p.x, y: p.y - 18 } });
+  });
+  say(game, placed ? `put(backpack, ${slot}, ${item.name}) → ${describeAny(after)}` : 'put не положила находку в рюкзак', placed ? '#ffe7a3' : '#d8dccf', 2.4);
+  game.events.push({ type: 'pack-put', slot, item: item.name, placed, auto, belt: [...after], dropped: lost });
+  refreshHand(game);
+  return placed;
+}
+// Пробел в уроке 06: у верстака — пробный бросок; бомба в руке — бросок; зелье — лечение. Оружие бьёт как раньше.
+function packPulse(game) {
+  const pack = game.pack, p = game.player, forest = game.area === 'forest';
+  if (forest && pack.atBench) {
+    if (pack.cooldown > 0) return true;
+    if (pack.bomb) throwBomb(game, 'bomb', true);
+    else pack.cooldown = 1; // подпись «Верстак пуст: напиши объект bomb» уже стоит над верстаком
+    return true;
+  }
+  const kind = handKind(game);
+  if (kind === 'weapon') return false;
+  if (pack.cooldown > 0) return true;
+  pack.cooldown = 0.8;
+  if (kind === 'bomb') { if (forest) throwBomb(game, pack.hand, false); else say(game, 'бомба пригодится в лесу'); }
+  else if (kind === 'potion') {
+    if (pack.potion > 0) say(game, `зелье варится: ещё ${Math.ceil(pack.potion)} с`);
+    else {
+      const healed = Math.max(0, Math.min(POTION_HEAL, game.config.playerHealth - p.health));
+      p.health += healed; pack.potion = POTION_COOLDOWN;
+      burst(game, p.x, p.y - 18, '#ff8ad4', 22);
+      say(game, healed ? `+${healed} здоровья` : 'здоровье полное', '#ffc7ea', 1.8);
+      game.events.push({ type: 'potion', healed });
+    }
+  } else if (kind === 'key') say(game, 'ключ: поднеси к двери тайника', '#ffe7a3');
+  else say(game, pack.hand === undefined && typeof pack.fns.take !== 'function' ? 'рука пуста: напиши take' : handProblem(pack, pack.hand));
+  return true;
+}
+function throwBomb(game, name, test) {
+  const pack = game.pack, p = game.player, source = name === 'dynamite' ? pack.dynamite : pack.bomb;
+  if (!source) { pack.cooldown = 1; say(game, `в файле нет объекта ${name}`); return; }
+  let to;
+  if (test) to = { x: pack.rocks.test.x - 24, y: pack.rocks.test.y + 2 };
+  else {
+    // Цель — камень или слизень в той стороне, куда герой шёл последним: между завалом и скалой выбирает игрок, а не расстояние.
+    const aimAt = p.aim ?? { x: p.facing, y: 0 };
+    const ahead = o => { const d = distance(p, o) || 1; return ((o.x - p.x) * aimAt.x + (o.y - p.y) * aimAt.y) / d; };
+    const byAim = (a, b) => ahead(b) - ahead(a) || distance(p, a) - distance(p, b);
+    const rock = Object.values(pack.rocks).filter(r => !r.broken && distance(p, r) < 170 && ahead(r) > 0.3).sort(byAim)[0];
+    const monster = pack.monsters.filter(m => !m.dead && distance(p, m) < 150 && ahead(m) > 0.3).sort(byAim)[0];
+    if (rock) { const d = distance(p, rock) || 1, gap = Math.min(d, rock.radius + 8); to = { x: rock.x + (p.x - rock.x) / d * gap, y: rock.y + (p.y - rock.y) / d * gap }; }
+    else if (monster) to = { x: monster.x, y: monster.y };
+    else {
+      const aim = p.aim ?? { x: p.facing, y: 0 };
+      let reach = 100; to = { x: p.x + aim.x * reach, y: p.y + aim.y * reach };
+      while (reach > 20 && !canStand(to.x, to.y, 5)) { reach -= 10; to = { x: p.x + aim.x * reach, y: p.y + aim.y * reach }; }
+    }
+  }
+  pack.bombs.push({ kind: name, name: source.name, color: source.color, power: source.power, total: source.fuse, fuse: source.fuse, from: { x: p.x, y: p.y - 18 }, to, x: p.x, y: p.y - 18, t: 0, flight: 0.45, landed: false, test, radius: blastFor(pack.fns, { name: source.name, color: source.color, power: source.power, fuse: source.fuse }).radius });
+  pack.cooldown = THROW_COOLDOWN;
+  if (Math.abs(to.x - p.x) > 4) p.facing = to.x > p.x ? 1 : -1;
+  game.events.push({ type: 'bomb-throw', test, kind: name });
+}
+// Взрыв: волна в цвете бомбы. Каждый камень в волне спрашивает canBreak(bomb, rock) ученика; слизни получают урон.
+function explode(game, bomb) {
+  const pack = game.pack, p = game.player;
+  const object = { name: bomb.name, color: bomb.color, power: bomb.power, fuse: bomb.total };
+  const blast = blastFor(pack.fns, object);
+  if (blast.warning) game.packWarning = blast.warning;
+  const [color, light] = colorOf(bomb.color);
+  pack.blasts.push({ x: bomb.x, y: bomb.y, r: blast.radius, life: 0.6, max: 0.6, color: bomb.color });
+  game.shake = Math.max(game.shake, bomb.kind === 'dynamite' ? 0.34 : 0.24);
+  burst(game, bomb.x, bomb.y - 6, color, 26); burst(game, bomb.x, bomb.y - 6, light, 14);
+  chips(game, bomb.x, bomb.y - 4, 0, '#3a3a3a', 8, 4, blast.radius * 0.6);
+  game.texts.push({ x: bomb.x, y: bomb.y - 34, text: 'БУМ!', life: 1.1, color: light });
+  game.events.push({ type: 'bomb-boom', test: bomb.test, kind: bomb.kind, radius: blast.radius, custom: blast.custom });
+  for (const rock of Object.values(pack.rocks)) {
+    if (rock.broken || distance(bomb, rock) >= blast.radius + rock.radius) continue;
+    rock.flash = 0.3;
+    const answer = canBreakFor(pack.fns, object, { name: rock.name, strength: rock.strength });
+    const label = text => game.texts.push({ x: rock.x, y: rock.y - 44, text, life: 2.2, color: answer.breaks ? '#c8ffb0' : '#d8dccf' });
+    if (answer.missing) { label('нужна canBreak'); game.events.push({ type: 'rock-hold', rock: rock.key, missing: true }); continue; }
+    if (answer.warning) { game.packWarning = answer.warning; label('выдержал'); game.events.push({ type: 'rock-hold', rock: rock.key, failed: true }); continue; }
+    game.packWarning = blast.warning || '';
+    if (!answer.breaks) { label('выдержал · canBreak → false'); game.events.push({ type: 'rock-hold', rock: rock.key, power: bomb.power, strength: rock.strength, kind: bomb.kind }); continue; }
+    rock.broken = true; rock.regrow = 4;
+    chips(game, rock.x, rock.y - 10, 0, '#748584', 12, 5, 30); chips(game, rock.x, rock.y - 14, 0, '#9aa6a0', 8, 3, 22); burst(game, rock.x, rock.y - 10, '#c9d2cc', 18);
+    label(rock.key === 'test' ? 'раскололся · canBreak → true' : rock.key === 'pile' ? 'Завал взорван!' : 'Скала взорвана!');
+    game.events.push({ type: 'rock-break', rock: rock.key, power: bomb.power, strength: rock.strength });
+  }
+  for (const m of pack.monsters) if (!m.dead && distance(bomb, m) < blast.radius + m.radius) { m.stun = 1.5; shove(m, bomb, 26); hurtTrailMonster(game, m, blast.damage); }
+  // Волна толкает героя, но не ранит: своя бомба — не враг.
+  if (distance(bomb, p) < blast.radius) knockHero(game, bomb, 18);
+}
+function hurtTrailMonster(game, m, damage) {
+  m.health = Math.max(0, m.health - damage);
+  if (damage) game.texts.push({ x: m.x, y: m.y - 30, text: `-${damage}`, life: 0.9, color: '#ffd0a0' });
+  game.events.push({ type: 'monster-hit', monster: m.type, damage });
+  if (m.health > 0) return;
+  m.dead = true; m.respawn = 25;
+  burst(game, m.x, m.y - 8, '#7fd3a0', 22);
+  game.texts.push({ x: m.x, y: m.y - 44, text: 'Слизень побеждён', life: 1.4, color: '#dff5c8' });
+  game.events.push({ type: 'monster-defeated', monster: m.type });
+}
+// Оружие в проходе: лианы режет только топор, камень оно не берёт, слизни получают урон.
+function hitTrail(game, stats) {
+  const pack = game.pack, p = game.player;
+  if (!pack) return;
+  const l = pack.lianas;
+  if (!l.cut && distance(p, l) < stats.reach * 0.75) {
+    l.shake = 0.35; game.pulseHits.push({ x: l.x, y: l.y - 14 });
+    if (game.pulseWeapon === 'axe') {
+      l.hp--; chips(game, l.x, l.y - 12, p.x < l.x ? -1 : 1, '#5fbf6a', 8, 3, 0);
+      if (l.hp <= 0) {
+        l.cut = true; burst(game, l.x, l.y - 12, '#7fe08a', 26);
+        game.texts.push({ x: l.x, y: l.y - 48, text: 'Лианы срезаны!', life: 2.2, color: '#c8ffb0' });
+        game.events.push({ type: 'lianas-cut' });
+      } else game.texts.push({ x: l.x, y: l.y - 48, text: `лианы · ещё ${l.hp}`, life: 1.2, color: '#c8ffb0' });
+    } else {
+      game.texts.push({ x: l.x, y: l.y - 48, text: '0 · лианы', life: 1.3, color: '#d8dccf' });
+      game.events.push({ type: 'lianas-hold', weapon: game.pulseWeapon });
+    }
+  }
+  for (const rock of Object.values(pack.rocks)) {
+    if (rock.broken || distance(p, rock) >= 52 + rock.radius) continue;
+    rock.flash = 0.2; game.pulseHits.push({ x: rock.x, y: rock.y - 14 });
+    chips(game, rock.x, rock.y - 12, p.x < rock.x ? -1 : 1, '#fff2b0', 8, 2, 0);
+    game.texts.push({ x: rock.x, y: rock.y - 44, text: '0 · камень', life: 1.3, color: '#d8dccf' });
+    game.events.push({ type: 'rock-clang', rock: rock.key });
+  }
+  for (const m of pack.monsters) if (!m.dead && distance(p, m) < stats.reach) {
+    m.stun = 1.6 * stats.stun; shove(m, p, stats.push); burst(game, m.x, m.y, '#d9ffae', 6);
+    hurtTrailMonster(game, m, pulseDamage(game));
+  }
+}
+function updateTrail(game, dt) {
+  const pack = game.pack, p = game.player;
+  updateCamera(game, dt); updateDrill(game, dt);
+  pack.potion = Math.max(0, pack.potion - dt);
+  if (pack.peek) { pack.peek.t += dt; if (pack.peek.t > 1.8) pack.peek = null; }
+  // Палатка найдена, когда герой подошёл к верстаку или встал у входа.
+  const atBench = distance(p, TENT.bench) < 34, atDoor = Math.hypot(p.x - TENT.hut.x, p.y - TENT.hut.y - 10) < 24;
+  if ((atBench && !pack.atBench) || (atDoor && !pack.atDoor)) game.events.push({ type: 'tent-visit', bomb: Boolean(pack.bomb) });
+  pack.atBench = atBench; pack.atDoor = atDoor;
+  // Бомбы: полёт дугой, потом фитиль. Отсчёт идёт по отделению fuse ученика.
+  for (const b of pack.bombs) {
+    b.t += dt;
+    if (b.t < b.flight) { const k = b.t / b.flight; b.x = b.from.x + (b.to.x - b.from.x) * k; b.y = b.from.y + (b.to.y - b.from.y) * k; continue; }
+    if (!b.landed) { b.landed = true; b.x = b.to.x; b.y = b.to.y; game.events.push('bomb-land'); }
+    b.fuse -= dt;
+    if (Math.random() < 0.6) game.particles.push({ x: b.x + 5, y: b.y - 17, vx: (Math.random() - 0.5) * 30, vy: -20 - Math.random() * 20, life: 0.35, color: Math.random() < 0.5 ? '#ffd36e' : '#fff6cf', size: 2 });
+  }
+  for (const b of pack.bombs) if (b.landed && b.fuse <= 0) explode(game, b);
+  pack.bombs = pack.bombs.filter(b => !(b.landed && b.fuse <= 0));
+  for (const blast of pack.blasts) blast.life -= dt;
+  pack.blasts = pack.blasts.filter(blast => blast.life > 0);
+  for (const flight of pack.flights) flight.t += dt / 0.5;
+  pack.flights = pack.flights.filter(flight => flight.t < 1);
+  for (const rock of Object.values(pack.rocks)) {
+    rock.flash = Math.max(0, rock.flash - dt);
+    // Пробный камень срастается сам: испытание можно повторять сколько угодно.
+    if (rock.broken && rock.key === 'test') { rock.regrow -= dt; if (rock.regrow <= 0 && distance(p, rock) > 44) { rock.broken = false; burst(game, rock.x, rock.y - 10, '#9aa6a0', 10); } }
+  }
+  pack.lianas.shake = Math.max(0, pack.lianas.shake - dt);
+  const door = pack.door, chest = pack.chest;
+  door.shake = Math.max(0, door.shake - dt); door.ask = Math.max(0, door.ask - dt);
+  if (door.open) door.glow = Math.min(1, door.glow + dt * 1.4);
+  // Находки: свежевыпавший предмет «остывает», пока герой не отойдёт, — иначе автоукладка гоняла бы его по кругу.
+  for (const q of pack.pickups) { q.age += dt; if (q.fresh && distance(p, q) > 40) q.fresh = false; }
+  pack.near = nearestPickup(game);
+  const near = pack.near;
+  if (near && near.id !== 'bench' && pack.own && typeof pack.fns.chooseSlot === 'function' && distance(p, near) < 22) {
+    const choice = chooseSlotFor(pack.fns, pack.belt, { name: near.name, color: near.color });
+    if (choice.warning) { game.packWarning = choice.warning; near.fresh = true; }
+    else {
+      say(game, `chooseSlot → ${choice.slot}`, '#bfe6ff', 2, 76);
+      if (putItem(game, near, choice.slot, true)) game.events.push({ type: 'pack-auto', slot: choice.slot, item: near.name }); else near.fresh = true;
+      pack.near = nearestPickup(game);
+    }
+  }
+  // Дверь тайника спрашивает canOpen(hand, door): в руке должно быть то, что записано в её отделении need.
+  if (!door.open && distance(p, door) < 36 && door.ask === 0) {
+    door.ask = 1.8; door.shake = 0.3;
+    const answer = canOpenFor(pack.fns, pack.belt, pack.lastSlot ?? 0, DOOR);
+    const label = (text, color = '#d8dccf') => game.texts.push({ x: door.x, y: door.y - 50, text, life: 1.6, color });
+    if (answer.missing) { label('заперто: нужна canOpen'); game.events.push({ type: 'door-locked', missing: true }); }
+    else if (answer.warning) { game.packWarning = answer.warning; label('заперто'); game.events.push({ type: 'door-locked', failed: true }); }
+    else if (!answer.opens) { label('заперто · canOpen → false'); game.events.push({ type: 'door-locked', hand: pack.hand }); }
+    else {
+      door.open = true; game.shake = Math.max(game.shake, 0.16);
+      burst(game, door.x, door.y - 14, '#ffe28a', 34); chips(game, door.x, door.y - 6, 0, '#8a8f98', 8, 4, 26);
+      label('Тайник открыт!', '#ffe7a3');
+      game.events.push({ type: 'door-open', hand: pack.hand });
+    }
+  }
+  if (door.open && !chest.open && distance(p, chest) < 38) {
+    chest.open = true; chest.t = 0; game.score += 50; game.forestGlow = 1;
+    burst(game, chest.x, chest.y - 16, '#ffe28a', 44); burst(game, chest.x, chest.y - 16, '#a4ffdf', 24);
+    game.texts.push({ x: chest.x, y: chest.y - 54, text: 'Сундук Древня открыт! +50', life: 2.6, color: '#ffe7a3' });
+    game.texts.push({ x: TRAIL.tablet.x + 30, y: TRAIL.tablet.y + 64, text: 'Руины — дальше на восток', life: 5, color: '#dfe6e2' });
+    game.events.push({ type: 'vault-open' });
+    restoreFinds(game);
+  }
+  if (chest.open) chest.t += dt;
+  // Табличка у сундука: подошёл — прочитал.
+  const atTablet = distance(p, TRAIL.tablet) < 34;
+  if (atTablet && !pack.atTablet) game.texts.push({ x: TRAIL.tablet.x + 30, y: TRAIL.tablet.y - 34, text: 'Руины — дальше на восток', life: 3, color: '#dfe6e2' });
+  pack.atTablet = atTablet;
+  // Лесные слизни в комнате входа: держатся своего угла и гонятся, только пока герой в проходе.
+  for (const m of pack.monsters) {
+    if (m.dead) {
+      m.respawn -= dt;
+      if (m.respawn <= 0 && distance(p, m.home) > 130) Object.assign(m, { dead: false, x: m.home.x, y: m.home.y, health: m.maxHealth, stun: 1, shove: null });
+      continue;
+    }
+    tickShove(m, dt, moveBody);
+    m.squash = Math.max(0, (m.squash ?? 0) - dt); m.stun = Math.max(0, m.stun - dt);
+    if (m.stun > 0) continue;
+    const d = distance(p, m), chasing = d < 130 && p.x > pack.lianas.x + 16 && p.x < pack.rocks.pile.x;
+    m.chasing = chasing;
+    const target = chasing ? p : { x: m.home.x + Math.cos(game.time * 0.6 + m.phase) * 30, y: m.home.y + Math.sin(game.time * 0.7 + m.phase) * 18 };
+    const td = distance(m, target);
+    if (td > 3 && !(chasing && td < p.radius + m.radius)) {
+      const s = game.config.monsterSpeed * 60 * (chasing ? 0.7 : 0.3) * dt;
+      moveBody(m, (target.x - m.x) / td * s, (target.y - m.y) / td * s);
+    }
+    if (distance(p, m) < p.radius + m.radius + 2 && damagePlayer(game, 12)) { shove(m, p, 20, 0.25); knockHero(game, m, 14); m.squash = 0.3; }
+  }
 }

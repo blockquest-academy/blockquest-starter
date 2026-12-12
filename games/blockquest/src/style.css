@@ -2155,3 +2155,19 @@ dialog .primary-button {
 
 /* Урок 04: в лесу поля вокруг холста тёмные, как сама чаща. */
 .canvas-wrap.in-forest { background: #0b1a14; }
+
+/* Урок 06: пояс героя — хотбар внизу по центру холста. Цель острова в лесу не нужна и скрыта, на острове стоит вверху.
+   Подсказки показываются у верхнего края окна: внизу они закрывали бы пояс. */
+.canvas-wrap.has-belt .objective { bottom: auto; top: 14px; }
+.canvas-wrap.has-belt.in-forest .objective { display: none; }
+body.belt-hud .toast { bottom: auto; top: 76px; }
+/* Предупреждение по файлу рюкзака: стоит над полем, пока ошибка не исправлена. */
+.pack-alert { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); z-index: 3; max-width: min(78%, 720px); padding: 8px 14px; border: 1px solid #c9a35c; border-radius: 6px; background: #2f2614f0; color: #ffe7a3; font: 12px/1.45 ui-monospace, monospace; text-align: center; pointer-events: none; overflow-wrap: anywhere; }
+.pack-alert::before { content: "⚠ "; }
+/* Вопрос мини-уровня «Зал плит»: крупно над полем, читается и на маленьком экране. */
+.pack-drill { position: absolute; left: 50%; top: 56px; transform: translateX(-50%); z-index: 3; max-width: min(86%, 760px); padding: 10px 18px; border: 1px solid #6ff2ff88; border-radius: 8px; background: #101a26f0; color: #e6f7ff; font: 600 15px/1.4 ui-monospace, monospace; text-align: center; pointer-events: none; box-shadow: 0 0 22px #6ff2ff22; }
+.pack-drill-head, .pack-drill-code, .pack-drill-hint { display: block; }
+.pack-drill-head { color: #9fc3d4; font-size: 12px; letter-spacing: .04em; }
+.pack-drill-code { margin: 3px 0 2px; color: #ffe7a3; font: 700 20px/1.35 ui-monospace, monospace; white-space: pre-wrap; }
+.pack-drill-hint { color: #e6f7ff; font-size: 13px; font-weight: 500; }
+

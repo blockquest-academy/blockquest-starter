@@ -2,7 +2,7 @@ import './config-errors.css';
 
 // Подключается раньше игры: подсказка работает даже при ошибке в первом запуске.
 const panel = document.querySelector('#config-error');
-const FILE = /student[/\\](config|rules|guardian|monsters|forge|forest|artifact)\.js/;
+const FILE = /student[/\\](config|rules|guardian|monsters|forge|forest|artifact|backpack)\.js/;
 const advice = {
   config: ['Проверь знак =, число и точку с запятой.', 'export const playerSpeed = 3;'],
   rules: ['Проверь скобки условия, имя crystals и кавычки команды.', 'crystals — число собранных кристаллов; команды: "shield" или "heal".'],
@@ -10,8 +10,11 @@ const advice = {
   monsters: ['Проверь число, знак = и точку с запятой.', 'export const monsterHealth = 30;'],
   forge: ['Проверь скобки функции: ( ) после имени и { } вокруг тела, а внутри return и точку с запятой.', 'export function armor(metal) {\n  return metal * 2;\n}'],
   forest: ['Проверь скобки функции и цепочку if / else if / else: после каждого условия ( ) идут { }.', 'export function treantPhase(health) {\n  if (health > 60) {\n    return "calm";\n  } else {\n    return "angry";\n  }\n}'],
+  backpack: ['Проверь фигурные скобки объекта { } и квадратные скобки массива [ ], запятые между значениями, кавычки у слов и скобки функций. После двоеточия в объекте должно стоять значение.', 'export const bomb = { name: "Бомба", color: "red", power: 20, fuse: 2 };\nexport const backpack = ["sword", "axe", "hammer"];'],
   artifact: ['Проверь фигурные скобки объекта { }, запятые между отделениями и кавычки у текста.', 'export const swarm = {\n  name: "Светлячки",\n  color: "gold",\n  count: 2,\n  power: 2\n};'],
 };
+// Имя объявлено второй раз: ученик дописал новую функцию ниже, а старую не убрал.
+const twiceAdvice = (name, line) => [`Имя ${name} объявлено в файле два раза${line ? `: первый раз — в строке ${line}` : ''}. Имя объявляют один раз: оставь одно объявление, лишнее удали.`, null];
 const constantAdvice = name => [`Имя ${name || 'с const'} объявлено через const: его значение нельзя изменить. Если значение должно меняться, объяви его через let.`, `let ${name || 'reward'} = 10;\n${name || 'reward'} = ${name || 'reward'} * 2;`];
 
 function showPanel({ title, message, example, file }) {
@@ -33,9 +36,10 @@ export function showConfigError(err) {
   const studentFile = match?.[0].replaceAll('\\', '/');
   const kind = match?.[1];
   const constant = /^BQ_CONST:(.*)$/.exec(err.pluginCode || '');
-  const [hint, example] = constant ? constantAdvice(constant[1]) : advice[kind] || [];
+  const twice = /^BQ_TWICE:([^:]*):(\d*)$/.exec(err.pluginCode || '');
+  const [hint, example] = constant ? constantAdvice(constant[1]) : twice ? twiceAdvice(twice[1], twice[2]) : advice[kind] || [];
   showPanel({
-    title: err.initial ? 'Игра ещё не загрузилась' : constant ? 'const нельзя изменить' : !studentFile ? 'В файле есть ошибка' : kind === 'guardian' ? 'Давай поправим хранителя' : kind === 'forge' ? 'Давай поправим рецепт' : kind === 'artifact' ? 'Давай поправим амулет' : 'Давай поправим настройку',
+    title: err.initial ? 'Игра ещё не загрузилась' : constant ? 'const нельзя изменить' : twice ? 'Имя объявлено дважды' : !studentFile ? 'В файле есть ошибка' : kind === 'guardian' ? 'Давай поправим хранителя' : kind === 'forge' ? 'Давай поправим рецепт' : kind === 'artifact' ? 'Давай поправим амулет' : kind === 'backpack' ? 'Давай поправим рюкзак' : 'Давай поправим настройку',
     message: studentFile
       ? `Открой ${studentFile}${err.loc?.line ? `, строка ${err.loc.line}` : ''}. ${hint} Сохрани файл ещё раз.`
       : 'Проверь последнюю изменённую строку в student/ и сохрани файл. Если не получается, покажи ошибку преподавателю в терминале VS Code.',

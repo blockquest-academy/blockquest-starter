@@ -7,6 +7,9 @@ import { randomUUID } from 'node:crypto';
 // Статус для игры: версия Академии, текущий урок и подключено ли расширение (по .academy/session.json).
 export const PROGRESS_PATH = '.academy/progress.json';
 export const SESSION_PATH = '.academy/session.json';
+// Сброс прогресса урока преподавателем: отметка времени по уроку. Игра в браузере и панель видят новую отметку
+// и забывают своё сохранённое состояние этого урока.
+export const RESET_PATH = '.academy/reset.json';
 export const SESSION_FRESH_MS = 90_000;
 const LESSON = /^lesson-\d{2}$/, KEY = /^[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*)*$/, BODY_LIMIT = 2048;
 
@@ -61,6 +64,33 @@ async function writeEvidence(root, { lesson, key, value, mode }) {
   await atomicWrite(root, PROGRESS_PATH, JSON.stringify(progress, null, 2) + '\n');
   return { lesson, key, value: node[last] };
 }
+export async function readResets(root) {
+  const raw = await readJson(root, RESET_PATH), resets = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) for (const [lesson, at] of Object.entries(raw)) if (LESSON.test(lesson) && typeof at === 'string') resets[lesson] = at;
+  return resets;
+}
+// Обнуляет прогресс одного урока: галочки шагов и подсказки панели (lessons), свидетельства игры (game)
+// и ставит отметку сброса. Код ученика в student/ не трогает. Идёт в той же очереди, что и записи свидетельств.
+export function resetProgress(root, lesson, now = new Date()) {
+  if (typeof lesson !== 'string' || !LESSON.test(lesson)) throw new Error('Урок — вида lesson-06.');
+  const previous = queues.get(root) ?? Promise.resolve();
+  const next = previous.catch(() => {}).then(async () => {
+    const progress = normalizeProgress(await readJson(root, PROGRESS_PATH));
+    const removed = { steps: 0, evidence: 0 };
+    for (const id of Object.keys(progress.lessons)) {
+      if (id !== lesson && !id.endsWith(`/${lesson}`)) continue;
+      removed.steps += Object.values(progress.lessons[id]?.steps ?? {}).filter(step => step?.done).length;
+      delete progress.lessons[id];
+    }
+    if (progress.game[lesson]) { removed.evidence = Object.keys(progress.game[lesson]).filter(key => key !== 'updatedAt').length; delete progress.game[lesson]; }
+    await atomicWrite(root, PROGRESS_PATH, JSON.stringify(progress, null, 2) + '\n');
+    const resets = await readResets(root); resets[lesson] = now.toISOString();
+    await atomicWrite(root, RESET_PATH, JSON.stringify(resets, null, 2) + '\n');
+    return { lesson, at: resets[lesson], ...removed };
+  });
+  queues.set(root, next);
+  return next;
+}
 export async function readStatus(root, now = Date.now()) {
   const config = await readJson(root, 'academy.config.json');
   let lesson = null;
@@ -73,6 +103,7 @@ export async function readStatus(root, now = Date.now()) {
     version: typeof config?.version === 'string' ? config.version : null, lesson,
     extension: fresh ? 'connected' : 'absent', extensionVersion: fresh && typeof session?.extension === 'string' ? session.extension : null,
     extensionLesson: fresh && typeof session?.lesson === 'string' ? session.lesson : null, step: fresh && typeof session?.step === 'string' ? session.step : null,
+    resets: await readResets(root),
   };
 }
 function readBody(req) {
@@ -90,6 +121,10 @@ export function academyBridge(root) {
     name: 'academy-bridge',
     apply: 'serve',
     configureServer(server) {
+      // Преподаватель сбросил прогресс урока: открытая игра узнаёт об этом сразу, без перезагрузки страницы руками.
+      const resetFile = resolve(root, RESET_PATH);
+      const announce = file => { if (resolve(file) === resetFile) { try { server.ws.send({ type: 'custom', event: 'academy:reset' }); } catch { /* игра проверит отметку при следующей загрузке */ } } };
+      try { server.watcher.add(resolve(root, '.academy')); server.watcher.on('add', announce); server.watcher.on('change', announce); } catch { /* без наблюдения игра узнаёт о сбросе при загрузке и возврате в окно */ }
       server.middlewares.use(async (req, res, next) => {
         const url = (req.url || '').split('?')[0];
         if (!url.startsWith('/__academy/')) return next();

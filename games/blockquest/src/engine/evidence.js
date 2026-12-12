@@ -18,4 +18,5 @@ export const EVIDENCE_KEYS = {
   'lesson-03': ['received', 'weaponHits', 'dummyHits', 'spider', 'orders.armor', 'orders.spark', 'orders.lightning'],
   'lesson-04': ['entered', 'treantHits', 'phaseSeen.angry', 'phaseSeen.giant', 'lanternSafe', 'treantDefeated'],
   'lesson-05': ['workshop', 'joined', 'stings', 'burned', 'full', 'treantDefeated'],
+  'lesson-06': ['tent', 'tests', 'cracked', 'packed', 'drill', 'hand', 'takes', 'lianas', 'rocks', 'puts', 'key', 'vault', 'auto', 'cliff'],
 };
