@@ -3,10 +3,12 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { realpathSync } from 'node:fs';
-import { resetProgress } from './lib/academy-bridge.js';
-import { resetLesson } from './reset-lesson.js';
+import { resetProgress } from './academy-bridge.js';
+import { resetLesson } from '../reset-lesson.js';
 
 // Сброс прогресса одного урока — инструмент преподавателя, чтобы пройти урок заново с первого шага.
+// Файл лежит в scripts/lib/, а не рядом с reset-lesson.js: установщик в уже выданных ученических копиях принимает
+// новые файлы только из известных ему папок, и новый скрипт в scripts/ ломает им обновление.
 // Обнуляет галочки и подсказки панели, свидетельства игры и ставит отметку, по которой открытая игра
 // забывает своё сохранённое состояние урока (зал плит, заказы лаборатории). С --code возвращает ещё и заготовку файла.
 const usage = 'Как вызвать: npm run reset:progress -- [--lesson 06] [--code] [--yes]. Без --lesson берётся текущий урок.';
@@ -54,7 +56,7 @@ async function main() {
   const index = args.indexOf('--lesson');
   const unknown = args.find((arg, i) => !['--lesson', '--code', '--yes'].includes(arg) && i !== index + 1);
   if (unknown || index >= 0 && args[index + 1] === undefined) throw new Error(usage);
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
   const code = args.includes('--code');
   const number = index >= 0 ? parseLesson(args[index + 1]) : await currentLesson(root);
   if (!number) throw new Error(`Не знаю, какой урок сбросить. ${usage}`);

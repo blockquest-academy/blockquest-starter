@@ -124,7 +124,7 @@ test('статус для игры: версия, урок и свежесть �
 });
 // Сброс прогресса урока преподавателем: галочки и свидетельства этого урока уходят, остальное цело, игра получает отметку.
 import { resetProgress, readResets } from '../scripts/lib/academy-bridge.js';
-import { resetLessonProgress, parseLesson, lessonExercise } from '../scripts/reset-progress.js';
+import { resetLessonProgress, parseLesson, lessonExercise } from '../scripts/lib/reset-progress.js';
 test('сброс прогресса урока: шаги и свидетельства урока стёрты, другие уроки целы, отметка сброса в статусе', async t => {
   const root=await mkdtemp(resolve(tmpdir(),'blockquest-reset-progress-'));t.after(()=>rm(root,{recursive:true,force:true}));
   await mkdir(resolve(root,'.academy'));await mkdir(resolve(root,'teacher/lessons'),{recursive:true});await mkdir(resolve(root,'student'));
